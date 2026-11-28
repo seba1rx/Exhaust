@@ -24,7 +24,7 @@ class SmartyFacade implements TemplateBlueprint
     public function __construct()
     {
         // $this->smarty = new Smarty;
-        $this->smarty = require(__DIR__ . '/../../../config/templating/smarty.php');
+        $this->smarty = require(\Exhaust\Support\Paths::config('templating/smarty.php'));
     }
 
     /**

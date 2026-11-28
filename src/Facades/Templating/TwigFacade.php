@@ -22,7 +22,7 @@ class TwigFacade implements TemplateBlueprint
 
     public function __construct()
     {
-        $this->twig = require(__DIR__ . '/../../../config/templating/twig.php');
+        $this->twig = require(\Exhaust\Support\Paths::config('templating/twig.php'));
     }
 
     /**

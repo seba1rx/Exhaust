@@ -5,9 +5,9 @@ declare(strict_types=1);
 namespace Exhaust\Request;
 
 use Exhaust\Contracts\RequestBlueprint;
+use Exhaust\Exceptions\HttpException;
 use League\Uri\Uri;
 use League\Uri\Components\URLSearchParams;
-use Exhaust\Tools\StringTool;
 use Psr\Http\Message\ServerRequestFactoryInterface;
 use Psr\Http\Message\ServerRequestInterface;
 
@@ -15,8 +15,9 @@ use Psr\Http\Message\ServerRequestInterface;
  * Represents the current HTTP request.
  *
  * Hydrates itself from PHP superglobals ($_SERVER, $_REQUEST, php://input) on
- * construction. Provides typed access to the payload, URI components, headers,
- * cookies, and uploaded files.
+ * construction, or from explicit values via Request::create() (tests, CLI).
+ * Provides typed access to the payload, the raw body, headers, URI components
+ * and uploaded files.
  *
  * Implements RequestBlueprint (which extends UrlBlueprint) and exposes a
  * toPsr7() adapter for interoperability with PSR-7 / PSR-15 middleware.
@@ -74,25 +75,131 @@ class Request implements RequestBlueprint
     public $shouldBeIgnored = false;
 
     /**
-     * Constructor
-     *
+     * Server parameters this request was built from ($_SERVER by default)
+     * @var array<string, mixed>
      */
-    public function __construct()
+    private array $server = [];
+
+    /**
+     * Form/query variables this request was built from ($_REQUEST by default)
+     * @var array<string, mixed>
+     */
+    private array $requestVars = [];
+
+    /**
+     * The exact bytes received in the body, kept intact for signature checks
+     * @var string
+     */
+    private string $rawBody = '';
+
+    /**
+     * Headers with lower-cased names
+     * @var array<string, string>
+     */
+    private array $headers = [];
+
+    /**
+     * Correlation id of this request (X-Request-Id header or a random one)
+     * @var string
+     */
+    private string $requestId = '';
+
+    /**
+     * The route matched by the router, null until routing happens
+     * @var array<string, mixed>|null
+     */
+    public ?array $route = null;
+
+    /**
+     * Path parameters of the matched route, keyed by name
+     * @var array<string, string>
+     */
+    public array $routeParams = [];
+
+    /**
+     * Values attached by middlewares (e.g. the resolved tenant or API client)
+     * @var array<string, mixed>
+     */
+    public array $attributes = [];
+
+    /**
+     * Builds the request from explicit values, falling back to the superglobals.
+     *
+     * @param array|null $server server parameters, defaults to $_SERVER
+     * @param string|null $rawBody body bytes, defaults to php://input
+     * @param array|null $requestVars form/query variables, defaults to $_REQUEST
+     */
+    public function __construct(?array $server = null, ?string $rawBody = null, ?array $requestVars = null)
     {
+        $this->server = $server ?? $_SERVER;
+        $this->requestVars = $requestVars ?? $_REQUEST;
+        $this->rawBody = $rawBody ?? (string) @file_get_contents('php://input');
+
         $this->payload = new \stdclass;
         $this->uri = new \stdclass;
+        $this->headers = self::extractHeaders($this->server);
         $this->processUri();
         $this->setShouldBeIgnored();
         $this->setPayload();
         $this->setRemoteAddress();
         $this->setRequestMethod();
         $this->setRequestType();
+        $this->setRequestId();
     }
 
+    /**
+     * Builds a request without touching the superglobals (tests, CLI, simulated webhooks).
+     *
+     * Example:
+     *   Request::create('POST', '/webhooks/uber', ['X-Signature' => $sig], '{"id":1}');
+     *
+     * @param string $method HTTP method
+     * @param string $uri path with optional query string, or an absolute URL
+     * @param array<string, string> $headers header name => value
+     * @param string|array $body raw body, or an array that is JSON-encoded (and sets Content-Type)
+     * @param array<string, mixed> $server extra server parameters (e.g. REMOTE_ADDR)
+     * @return self the built request
+     */
+    public static function create(string $method, string $uri, array $headers = [], string|array $body = '', array $server = []): self
+    {
+        $parts = parse_url($uri) ?: [];
+        $base = [
+            'REQUEST_METHOD' => strtoupper($method),
+            'REQUEST_URI' => ($parts['path'] ?? '/') . (isset($parts['query']) ? '?' . $parts['query'] : ''),
+            'QUERY_STRING' => $parts['query'] ?? '',
+            'HTTP_HOST' => $parts['host'] ?? 'localhost',
+            'HTTPS' => ($parts['scheme'] ?? 'http') === 'https' ? 'on' : '',
+            'SERVER_PORT' => $parts['port'] ?? (($parts['scheme'] ?? 'http') === 'https' ? 443 : 80),
+            'REMOTE_ADDR' => '127.0.0.1',
+        ];
 
+        if (is_array($body)) {
+            $body = (string) json_encode($body);
+            $headers += ['Content-Type' => 'application/json'];
+        }
+
+        foreach ($headers as $name => $value) {
+            $key = strtoupper(str_replace('-', '_', (string) $name));
+            if (!in_array($key, ['CONTENT_TYPE', 'CONTENT_LENGTH'], true)) {
+                $key = 'HTTP_' . $key;
+            }
+            $base[$key] = (string) $value;
+        }
+
+        $query = [];
+        parse_str($parts['query'] ?? '', $query);
+
+        return new self(array_merge($base, $server), $body, $query);
+    }
+
+    /**
+     * Reads the request method from the server parameters
+     *
+     * @return void sets $this->method (GET when missing, e.g. in CLI)
+     */
     private function setRequestMethod(): void
     {
-        $this->method = $_SERVER['REQUEST_METHOD'];
+        $this->method = strtoupper((string) ($this->server['REQUEST_METHOD'] ?? 'GET'));
     }
 
     /**
@@ -109,11 +216,11 @@ class Request implements RequestBlueprint
      * Implementation of the abstract class UrlInterface.
      * Process the URL query string
      *
-     * @return void
+     * @return void fills $this->uri and the query params
      */
     public function processUri(): void
     {
-        $requestUri = Uri::fromServer($_SERVER);
+        $requestUri = Uri::fromServer($this->server);
         $query = $requestUri->getQuery();
 
         $this->uri->scheme = $requestUri->getScheme();
@@ -122,9 +229,8 @@ class Request implements RequestBlueprint
         $this->uri->string = $requestUri->toString();
         $this->uri->query = $query;
 
-        if(!is_null($query)){
-            $this->identifyUriParams($query);
-        }
+        // always initialized so getUriParam() never calls ->get() on null
+        $this->identifyUriParams($query ?? "");
     }
 
     /**
@@ -144,7 +250,7 @@ class Request implements RequestBlueprint
      * Implementation of the abstract class UrlInterface.
      * Identifies the query string parameters and stores them in the local var $params
      * @param string $query
-     * @return void
+     * @return void stores the parsed params
      */
     public function identifyUriParams(string $query): void
     {
@@ -168,6 +274,7 @@ class Request implements RequestBlueprint
      * Returns true if param exists in the query string, false if not.
      *
      * @param string $paramName
+     * @return bool
      */
     public function uriHasParam(string $paramName): bool
     {
@@ -179,7 +286,7 @@ class Request implements RequestBlueprint
      * Removes the params from the uri that matches the $paramName
      *
      * @param string $paramName
-     * @return void
+     * @return void removes the param from the stored query
      */
     public function removeParamFromUri(string $paramName): void
     {
@@ -190,7 +297,7 @@ class Request implements RequestBlueprint
      * Wrapper function of League\Uri\Components\URLSearchParams::sort().
      * Sorts the params identified from the URL
      *
-     * @return void
+     * @return void sorts the stored query params
      */
     public function sortUriParams(): void
     {
@@ -201,24 +308,23 @@ class Request implements RequestBlueprint
      * Loads all body data parameters from
      * an array given or from the request body
      *
-     * @param array $body
-     * @return void
+     * @param array|null $body explicit variables; defaults to the request variables
+     * @return void fills $this->payload
      */
     public function setPayload(?array $body = null): void
     {
-        if (is_array($body)) {
-            $requestBody = $body;
-        } else {
-            $requestBody = $_REQUEST;
-        }
+        $requestBody = is_array($body) ? $body : $this->requestVars;
 
         foreach ($requestBody as $var => $value) {
             $this->payload->{$var} = $this->castToDetectedType($value);
         }
 
         ## vars from raw body
-        $raw_body_data = json_decode(file_get_contents('php://input'), true);
-        if ($raw_body_data != null) {
+        if ($this->rawBody === '') {
+            return;
+        }
+        $raw_body_data = json_decode($this->rawBody, true);
+        if (is_array($raw_body_data)) {
             foreach ($raw_body_data as $key => $value) {
                 $this->payload->$key = $this->castToDetectedType($value);
             }
@@ -226,11 +332,12 @@ class Request implements RequestBlueprint
     }
 
     /**
-     * Casts the value to the identified type (int, double, bool, string).
+     * Casts the value to the identified type (int, float, bool, string, null).
      *
      * Arrays are walked recursively so nested JSON structures (e.g. a list of
      * line items) keep their shape, with only their scalar leaves cast.
-     * Objects are returned untouched.
+     * Objects are returned untouched. Numeric strings with leading zeros
+     * (SKUs, phone numbers, external ids) are kept as strings.
      *
      * @param mixed $value
      * @return mixed the cast scalar, the recursively cast array, or the original object
@@ -241,32 +348,35 @@ class Request implements RequestBlueprint
             return array_map(fn (mixed $item): mixed => $this->castToDetectedType($item), $value);
         }
 
-        if (is_object($value)) {
+        if (is_object($value) || is_null($value) || is_bool($value) || is_int($value) || is_float($value)) {
             return $value;
         }
 
-        $str_bools = ["TRUE", "FALSE"];
+        $value = (string) $value;
 
-        if (is_numeric($value)) {
-            if(is_int($value)){
-                return (int)$value;
-            }
-            return (double)$value;
-        }else{
-            $value = (string)$value;
-            if(in_array(strtoupper($value), $str_bools)){
-                return (bool)$value;
-            }else{
-                return $value;
-            }
+        if (preg_match('/^-?(0|[1-9]\d{0,17})$/', $value)) {
+            return (int) $value;
         }
+        if (preg_match('/^-?(0|[1-9]\d*)\.\d+$/', $value)) {
+            return (float) $value;
+        }
+
+        $upper = strtoupper($value);
+        if ($upper === 'TRUE') {
+            return true;
+        }
+        if ($upper === 'FALSE') {
+            return false;
+        }
+
+        return $value;
     }
 
     /**
      * Returns the value of a var from the payload property.
      *
      * @param string $var
-     * @return mixed
+     * @return mixed the value, or false when the var does not exist
      */
     public function getFomPayload(string $var): mixed
     {
@@ -280,6 +390,7 @@ class Request implements RequestBlueprint
      * Fills payload property with array
      *
      * @param array|\stdClass $payload_data
+     * @return void replaces the payload
      */
     public function fillPayload(array|\stdClass $payload_data): void
     {
@@ -291,7 +402,7 @@ class Request implements RequestBlueprint
      *
      * @param string $var
      * @param mixed $value
-     * @return void
+     * @return void stores the cast value in the payload
      */
     public function setToPayload(string $var, mixed $value): void
     {
@@ -309,6 +420,144 @@ class Request implements RequestBlueprint
     }
 
     /**
+     * Returns the body exactly as received, byte for byte.
+     *
+     * Use it for HMAC signature validation: the parsed payload is cast and
+     * re-ordered, so it can never reproduce the signed bytes.
+     *
+     * @return string the raw body ('' when there is none)
+     */
+    public function rawBody(): string
+    {
+        return $this->rawBody;
+    }
+
+    /**
+     * Decodes the raw body as JSON.
+     *
+     * @return array the decoded object or list ([] for an empty body)
+     * @throws HttpException 400 when the body is not valid JSON or not an object/list
+     */
+    public function json(): array
+    {
+        if (trim($this->rawBody) === '') {
+            return [];
+        }
+
+        try {
+            $data = json_decode($this->rawBody, true, 512, JSON_THROW_ON_ERROR);
+        } catch (\JsonException $e) {
+            throw new HttpException(400, 'Invalid JSON body: ' . $e->getMessage(), previous: $e);
+        }
+
+        if (!is_array($data)) {
+            throw new HttpException(400, 'JSON body must be an object or an array');
+        }
+
+        return $data;
+    }
+
+    /**
+     * Returns all headers with lower-cased names.
+     *
+     * @return array<string, string>
+     */
+    public function headers(): array
+    {
+        return $this->headers;
+    }
+
+    /**
+     * Returns a header value, matching the name case-insensitively.
+     *
+     * @param string $name header name, e.g. 'X-Signature'
+     * @param string|null $default value returned when the header is missing
+     * @return string|null
+     */
+    public function header(string $name, ?string $default = null): ?string
+    {
+        return $this->headers[strtolower($name)] ?? $default;
+    }
+
+    /**
+     * Tells whether a header is present.
+     *
+     * @param string $name header name (case-insensitive)
+     * @return bool
+     */
+    public function hasHeader(string $name): bool
+    {
+        return array_key_exists(strtolower($name), $this->headers);
+    }
+
+    /**
+     * Returns the token of an "Authorization: Bearer <token>" header.
+     *
+     * @return string|null null when there is no bearer token
+     */
+    public function bearerToken(): ?string
+    {
+        $auth = $this->header('authorization', '');
+        if (preg_match('/^Bearer\s+(\S+)$/i', trim((string) $auth), $m)) {
+            return $m[1];
+        }
+        return null;
+    }
+
+    /**
+     * Tells whether the client expects a JSON answer (Accept or Content-Type mention json).
+     *
+     * @return bool
+     */
+    public function wantsJson(): bool
+    {
+        return str_contains(strtolower($this->header('accept', '')), 'json')
+            || str_contains(strtolower($this->header('content-type', '')), 'json');
+    }
+
+    /**
+     * Returns the correlation id of this request.
+     *
+     * @return string the X-Request-Id received, or a random id generated for this request
+     */
+    public function id(): string
+    {
+        return $this->requestId;
+    }
+
+    /**
+     * Returns a path parameter of the matched route.
+     *
+     * @param string $name parameter name as declared in the route ({id} → 'id')
+     * @param string|null $default value returned when the parameter does not exist
+     * @return string|null
+     */
+    public function routeParam(string $name, ?string $default = null): ?string
+    {
+        return $this->routeParams[$name] ?? $default;
+    }
+
+    /**
+     * Returns the type of the matched route: 'spa', 'api' or 'raw'.
+     *
+     * @return string 'spa' when no route matched yet
+     */
+    public function routeType(): string
+    {
+        return $this->route['type'] ?? 'spa';
+    }
+
+    /**
+     * Tells whether the matched route is dispatched straight to its controller (api or raw).
+     *
+     * @return bool
+     */
+    public function isApiRoute(): bool
+    {
+        return in_array($this->routeType(), ['api', 'raw'], true);
+    }
+
+    /**
      * Determines if request has uploaded files
      *
      * @return bool
@@ -319,15 +568,10 @@ class Request implements RequestBlueprint
             return false;
         }
 
-        foreach ($_FILES as $var => $value) {
-            if (is_array($value)) {
-                if ($value['tmp_name'][0]) {
-                    return true;
-                }
-            } else {
-                if ($value['tmp_name']) {
-                    return true;
-                }
+        foreach ($_FILES as $value) {
+            $tmp = $value['tmp_name'] ?? '';
+            if (is_array($tmp) ? !empty(array_filter($tmp)) : $tmp !== '') {
+                return true;
             }
         }
         return false;
@@ -368,11 +612,11 @@ class Request implements RequestBlueprint
      * Sets the remote address from the client in a property of this class.
      *
      * @see https://stackoverflow.com/questions/44085102/php-most-accurate-safe-way-to-get-real-user-ip-address-in-2017
-     * @return void
+     * @return void stores REMOTE_ADDR
      */
     private function setRemoteAddress(): void
     {
-        $this->remoteAddress = (string)$_SERVER['REMOTE_ADDR'];
+        $this->remoteAddress = (string) ($this->server['REMOTE_ADDR'] ?? '');
     }
 
     /**
@@ -388,11 +632,11 @@ class Request implements RequestBlueprint
     /**
      * Sets the request type based on the X-Requested-With header.
      * Fetch requests must send the header manually: X-Requested-With: fetch
-     * @return void
+     * @return void stores the detected RequestType
      */
     private function setRequestType(): void
     {
-        $xRequestedWith = strtolower($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '');
+        $xRequestedWith = strtolower($this->header('x-requested-with', ''));
 
         $this->requestType = match(true) {
             $xRequestedWith === 'xmlhttprequest' => RequestType::XHR,
@@ -402,7 +646,22 @@ class Request implements RequestBlueprint
     }
 
     /**
+     * Takes the X-Request-Id header when it looks safe, otherwise generates one.
+     *
+     * @return void stores the request id
+     */
+    private function setRequestId(): void
+    {
+        $received = (string) $this->header('x-request-id', '');
+        $this->requestId = preg_match('/^[A-Za-z0-9._\-]{1,128}$/', $received)
+            ? $received
+            : bin2hex(random_bytes(8));
+    }
+
+    /**
      * Returns true if the request was made asynchronously (XHR or Fetch)
+     *
+     * @return bool
      */
     public function isAsync(): bool
     {
@@ -411,6 +670,8 @@ class Request implements RequestBlueprint
 
     /**
      * Returns true if the request is a regular browser navigation
+     *
+     * @return bool
      */
     public function isNavigation(): bool
     {
@@ -440,18 +701,11 @@ class Request implements RequestBlueprint
         $psr7 = $factory->createServerRequest(
             method: $this->method,
             uri: $this->uri->string,
-            serverParams: $_SERVER,
+            serverParams: $this->server,
         );
 
-        foreach ($_SERVER as $key => $value) {
-            if (\str_starts_with($key, 'HTTP_')) {
-                $name = \str_replace('_', '-', \strtolower(\substr($key, 5)));
-                $psr7 = $psr7->withHeader($name, $value);
-            }
-        }
-
-        if (isset($_SERVER['CONTENT_TYPE'])) {
-            $psr7 = $psr7->withHeader('Content-Type', $_SERVER['CONTENT_TYPE']);
+        foreach ($this->headers as $name => $value) {
+            $psr7 = $psr7->withHeader($name, $value);
         }
 
         if (!empty($this->uri->query)) {
@@ -472,18 +726,70 @@ class Request implements RequestBlueprint
      * Evaluates if the current request starts with a path that is marked as
      * ignorable in conf->request->ignore
      *
-     * @return void
+     * @return void sets $this->shouldBeIgnored
      */
     private function setShouldBeIgnored(): void
     {
-        $path = $this->uri->path;
-        if(str_starts_with($path, "/")) $path = ltrim($path, "/");
-        if(!empty($path)){
-            $firstSegment = StringTool::getStringBeforeFirst("/", $path);
-            foreach(app()->conf->request->ignore as $ignorablePath){
-                if($firstSegment == $ignorablePath) $this->shouldBeIgnored = true;
-                break;
+        $path = ltrim((string) $this->uri->path, "/");
+        if ($path === '') {
+            return;
+        }
+
+        $firstSegment = explode("/", $path)[0];
+        foreach (self::ignoredPaths() as $ignorablePath) {
+            if ($firstSegment === $ignorablePath) {
+                $this->shouldBeIgnored = true;
+                return;
             }
         }
+    }
+
+    /**
+     * Reads conf->request->ignore, tolerating an app that is not bootstrapped (tests, CLI).
+     *
+     * @return array<int, string>
+     */
+    private static function ignoredPaths(): array
+    {
+        if (!function_exists('app')) {
+            return [];
+        }
+
+        try {
+            return (array) (app()->conf->request->ignore ?? []);
+        } catch (\Throwable) {
+            return [];
+        }
+    }
+
+    /**
+     * Collects the headers from server parameters, lower-casing their names.
+     *
+     * @param array<string, mixed> $server
+     * @return array<string, string>
+     */
+    private static function extractHeaders(array $server): array
+    {
+        $headers = [];
+        foreach ($server as $key => $value) {
+            if (!is_scalar($value)) {
+                continue;
+            }
+            if (str_starts_with((string) $key, 'HTTP_')) {
+                $headers[strtolower(str_replace('_', '-', substr((string) $key, 5)))] = (string) $value;
+            } elseif (in_array($key, ['CONTENT_TYPE', 'CONTENT_LENGTH', 'CONTENT_MD5'], true)) {
+                $headers[strtolower(str_replace('_', '-', (string) $key))] = (string) $value;
+            }
+        }
+
+        // Apache with CGI/FastCGI hides Authorization from HTTP_*
+        if (!isset($headers['authorization'])) {
+            $auth = $server['REDIRECT_HTTP_AUTHORIZATION'] ?? $server['Authorization'] ?? null;
+            if (is_string($auth) && $auth !== '') {
+                $headers['authorization'] = $auth;
+            }
+        }
+
+        return $headers;
     }
 }

@@ -30,7 +30,7 @@ class PistonFacade implements TemplateBlueprint
      */
     public function __construct()
     {
-        $this->templateDirs = require(__DIR__ . '/../../../config/templating/piston.php');
+        $this->templateDirs = require(\Exhaust\Support\Paths::config('templating/piston.php'));
         $this->piston       = new Piston();
     }
 

@@ -1,182 +1,284 @@
 <?php
 
+// No strict_types on purpose: controllers are called with path params as
+// strings, and coercive mode lets "5" reach an `int $id` parameter.
+
 namespace Exhaust\Routing;
 
-use App\Controllers\NotFound;
+use Exhaust\Http\Pipeline;
+use Exhaust\Request\Request;
+use Exhaust\Response\Response;
 use Exhaust\Tools\StringTool;
 
 final class Router
 {
+    /** HTTP methods the router knows about */
+    public const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
+
+    /** Controller the app must provide for unmatched SPA requests */
+    private const NOT_FOUND_CONTROLLER = 'App\\Controllers\\NotFound';
 
     /**
-     * Holds the defined routes
-     * @var array
+     * Holds the defined routes, by method then name
+     * @var array<string, array<string, array<string, mixed>>>
      */
     protected $routes;
 
     /**
-     * @param array $routes
+     * @param array $routes output of Route::all()
+     * @throws \Exception when two routes are ambiguous
      */
     public function __construct(array $routes)
     {
-        $this->routes['GET'] = $routes['GET'];
-        $this->routes['POST'] = $routes['POST'];
-        $this->routes['PUT'] = $routes['PUT'];
-        $this->routes['DELETE'] = $routes['DELETE'];
+        foreach (self::METHODS as $method) {
+            $this->routes[$method] = [];
+            foreach ($routes[$method] ?? [] as $name => $route) {
+                $route['name'] = $name;
+                $route['type'] ??= 'spa';
+                $route['pipeline'] ??= [];
+                $route['function'] ??= null;
+                $this->routes[$method][$name] = $route;
+            }
+        }
 
         $this->checkForAmbiguousRoutes();
     }
 
+    /**
+     * Returns the loaded routes.
+     *
+     * @return array<string, array<string, array<string, mixed>>>
+     */
     public function getRoutes(): array
     {
         return $this->routes;
     }
 
     /**
-     * Identifies the route to be used by analyzing the uri, instantiates the controller and executes the action
+     * Adds a route after construction (used for built-in routes like /health),
+     * unless the app already defines that method + path.
      *
-     * @return array
-     * @throws \Exception
+     * @param string $method HTTP method
+     * @param string $name route name
+     * @param array<string, mixed> $route route definition (path, class, function, type, pipeline)
+     * @return bool true when added, false when the app already has the path
      */
-    public function direct(): array
+    public function addRouteIfMissing(string $method, string $name, array $route): bool
     {
-        $payload = app()->request->payloadAsArray();
-        $method = app()->request->getRequestMethod();
-        $uri_route = app()->request->uri->path;
-
-        $identifiedRoute = $this->identifyRoute($uri_route, $method);
-
-        if($identifiedRoute === false){
-            $obj = new NotFound();
-            return $obj();
-        }
-
-        if(isset($identifiedRoute['function'])){
-            ## normal controller, calls a method to handle the request
-
-            $className = $identifiedRoute['class'];
-            $functionName = $identifiedRoute['function'];
-
-            $middlewares = [];
-            if(isset($identifiedRoute['middlewares'])){
-                ## all these middlewares are "before controller"
-                $middlewares = $identifiedRoute['middlewares'];
+        $method = strtoupper($method);
+        foreach ($this->routes[$method] as $existing) {
+            if (rtrim($existing['path'], '/') === rtrim($route['path'], '/')) {
+                return false;
             }
-
-            ## create the controller object using the class name
-            $obj = new $className($middlewares);
-
-            ## check if method is callable, else throw exception
-            if(is_callable([$obj, $functionName])){
-
-                ## if after object creation the app determines no to continue to the method, then terminate
-                if(app()->terminate_session){
-                    return [];
-                }
-
-                ## calls the controller->method(payload)
-                return $obj->$functionName($payload);
-            }else{
-
-                throw new \Exception("There is no action associated to the route");
-            }
-
-        }else{
-            ## single action controllers, invokes action
-
-            $className = $identifiedRoute['class'];
-
-            ## invoke classObject()
-            $obj = new $className();
-            return $obj($payload);
         }
+        $route += ['type' => 'spa', 'pipeline' => [], 'function' => null];
+        $route['name'] = $name;
+        $this->routes[$method][$name] = $route;
+        return true;
     }
 
     /**
-     * Identifies the route to use from the uri
+     * Finds the route for a method and path.
      *
-     * + make sure to check the logging section in the config.php file to see the log output
+     * Literal segments must match exactly; {param} segments match any value.
+     * When several routes match, the one with more literal segments wins.
+     * HEAD requests fall back to GET routes.
      *
-     * @param string $uri_route
-     * @param string $request_method
-     * @return array|false
+     * @param string $method HTTP method
+     * @param string $path request path, e.g. /users/5
+     * @return array<string, mixed>|null the route plus 'params' (name => value), null when nothing matches
      */
-    private function identifyRoute(string $uri_route, string $request_method): array|false
+    public function match(string $method, string $path): ?array
     {
-        ## remove possible "/" at beginning of string to prevent empty first segment when exploding
-        if(str_starts_with(trim($uri_route), "/") && trim($uri_route) != "/"){
-            $uri_route = ltrim($uri_route, "/");
+        $method = strtoupper($method);
+        if ($method === 'HEAD') {
+            $method = 'GET';
         }
 
-        $uri_route_segments = $this->getRouteSegments(uri_route: $uri_route);
-        if(empty($uri_route_segments)){
-            ## if segments are an empty array then return base route
-            return $this->routes['GET']['base'];
-        }else{
-            $position = 0;
+        $requestSegments = $this->getRouteSegments(trim($path, '/'));
 
-            foreach($uri_route_segments as $uri_route_segment){
-                if($position == 0){
-                    ## try to identify the route by the first segment of the given uri route by comparing against the loaded routes
-
-                    ## here we iterate the routes loaded to the system
-                    foreach($this->routes[$request_method] as $route_name => $route_info){
-
-                        ## in order to check against the system routes, lets remove the staring "/" of each route
-                        $possible_route = StringTool::getStringAfterFirst(needle: "/", haystack: $route_info['path']);
-                        $segments_in_iterated_route = $this->getRouteSegments(uri_route: $possible_route);
-
-                        if(count($uri_route_segments) != count($segments_in_iterated_route)){
-                            ## not the same amounts of segments, so the requested route is not the iterated route
-                            continue;
-                        }
-
-                        $first_segment_in_iterated_route = $segments_in_iterated_route[0];
-
-                        ## it first segment matches then check the other segments
-                        if($first_segment_in_iterated_route == $uri_route_segment){
-
-                            ## add the iterated route args (if any) to the $route_info var
-                            $args = $this->identifyPathArgs(exploted_url_route: $uri_route_segments, exploted_loaded_route: $segments_in_iterated_route);
-
-                            ## check every segment of the uri route against the iterated configured system route
-                            foreach($segments_in_iterated_route as $index => $iterated_system_route_segment){
-                                foreach($args as $arg){
-                                    if($arg['position'] == $index){
-                                        ## only checking segments that are not a parameter, ignoring
-                                    }else{
-                                        if($iterated_system_route_segment !== $segments_in_iterated_route[$index]){
-                                            ## go to next system route
-                                            continue 3;
-                                        }
-                                    }
-                                }
-                            }
-
-                            ## ifexecution reaches this point then the iterated route matches the uri route
-                            return $this->routes[$request_method][$route_name];
-                        }
-                    }
-                }else{
-                    ## no need to keep iterating after first loop
-                    break;
+        if ($requestSegments === []) {
+            foreach ($this->routes[$method] ?? [] as $route) {
+                if (trim($route['path'], '/') === '') {
+                    return $route + ['params' => []];
                 }
+            }
+            if ($method === 'GET' && isset($this->routes['GET']['base'])) {
+                return $this->routes['GET']['base'] + ['params' => []];
+            }
+            return null;
+        }
 
-                $position++;
+        $best = null;
+        $bestScore = -1;
+        foreach ($this->routes[$method] ?? [] as $route) {
+            $routeSegments = $this->getRouteSegments(trim($route['path'], '/'));
+            if (count($routeSegments) !== count($requestSegments)) {
+                continue;
+            }
+
+            $params = [];
+            $score = 0;
+            foreach ($routeSegments as $index => $segment) {
+                if (StringTool::isWrappedBetween(haystack: $segment, firstChar: '{', finalChar: '}')) {
+                    $params[trim($segment, '{}')] = rawurldecode($requestSegments[$index]);
+                    continue;
+                }
+                if ($segment !== $requestSegments[$index]) {
+                    continue 2;
+                }
+                $score++;
+            }
+
+            if ($score > $bestScore) {
+                $best = $route + ['params' => $params];
+                $bestScore = $score;
             }
         }
 
-        return false;
+        return $best;
+    }
+
+    /**
+     * Lists the methods that have a route for a path (for 405 answers).
+     *
+     * @param string $path request path
+     * @return array<int, string>
+     */
+    public function allowedMethods(string $path): array
+    {
+        $allowed = [];
+        foreach (self::METHODS as $method) {
+            if ($this->match($method, $path) !== null) {
+                $allowed[] = $method;
+            }
+        }
+        return $allowed;
+    }
+
+    /**
+     * Identifies the route of the current request (app()->request), runs its
+     * middlewares and controller and returns the controller result.
+     *
+     * @return array|Response|string|null Commands array (spa), Response, or what the controller returned
+     * @throws \Exception
+     */
+    public function direct(): mixed
+    {
+        return $this->dispatch(app()->request);
+    }
+
+    /**
+     * Routes a request: matches it, stores the route on the request, runs the
+     * route middlewares and finally the controller.
+     *
+     * Controllers receive the path params (in declaration order) followed by
+     * the payload array: show(string $id, array $payload).
+     *
+     * @param Request $request
+     * @return mixed what the controller (or a short-circuiting middleware) returned
+     * @throws \Exception when the route has no callable action
+     */
+    public function dispatch(Request $request): mixed
+    {
+        $route = $request->route ?? $this->match($request->getRequestMethod(), (string) $request->uri->path);
+
+        if ($route === null) {
+            return $this->notFound($request);
+        }
+
+        $request->route = $route;
+        $request->routeParams = $route['params'] ?? [];
+
+        return Pipeline::run(
+            $request,
+            $route['pipeline'] ?? [],
+            fn (Request $req): mixed => $this->callController($route, $req)
+        );
+    }
+
+    /**
+     * Instantiates the controller of a route and calls its action.
+     *
+     * @param array<string, mixed> $route
+     * @param Request $request
+     * @return mixed the controller result
+     * @throws \Exception when the action is not callable
+     */
+    private function callController(array $route, Request $request): mixed
+    {
+        $className = $route['class'];
+        $args = [...array_values($route['params'] ?? []), $request->payloadAsArray()];
+
+        if ($route['function'] === null) {
+            ## single action controllers, invokes action
+            $obj = new $className();
+            return $obj(...$args);
+        }
+
+        ## legacy middlewares are run by the app's base Controller constructor
+        $obj = new $className($route['middlewares'] ?? []);
+
+        if (!is_callable([$obj, $route['function']])) {
+            throw new \Exception("There is no action associated to the route");
+        }
+
+        ## the base Controller may decide not to continue (e.g. expired session)
+        if (function_exists('app') && app()->terminate_session) {
+            return [];
+        }
+
+        return $obj->{$route['function']}(...$args);
+    }
+
+    /**
+     * Answers a request that matched no route.
+     *
+     * Async SPA requests go to the app's App\Controllers\NotFound (Commands);
+     * anything else (or an app without that class) gets a 404/405 Response.
+     *
+     * @param Request $request
+     * @return mixed
+     */
+    private function notFound(Request $request): mixed
+    {
+        $allowed = $this->allowedMethods((string) $request->uri->path);
+        if ($allowed !== []) {
+            return $this->errorResponse($request, 405)->header('Allow', implode(', ', $allowed));
+        }
+
+        $notFound = self::NOT_FOUND_CONTROLLER;
+        if ($request->isAsync() && class_exists($notFound)) {
+            $obj = new $notFound();
+            return $obj();
+        }
+
+        return $this->errorResponse($request, 404);
+    }
+
+    /**
+     * Builds a JSON or text error Response depending on what the client accepts.
+     *
+     * @param Request $request
+     * @param int $status
+     * @return Response
+     */
+    private function errorResponse(Request $request, int $status): Response
+    {
+        if ($request->wantsJson() || $request->isAsync()) {
+            return Response::error($status, requestId: $request->id());
+        }
+        return Response::text(\Exhaust\Exceptions\HttpException::reason($status), $status);
     }
 
     /**
      * Checks that no two configured routes with the same method and segment count are
      * ambiguous, i.e. indistinguishable from each other by their literal (non-param)
-     * segments. Without this, identifyRoute() would silently resolve the ambiguity by
+     * segments. Without this, matching would silently resolve the ambiguity by
      * returning whichever route comes first in PHP's array iteration order.
      *
      * @throws \Exception
-     * @return void
+     * @return void returns normally when there is no ambiguity
      */
     private function checkForAmbiguousRoutes(): void
     {
@@ -184,15 +286,11 @@ final class Router
             $routeNames = array_keys($routesForMethod);
 
             foreach($routeNames as $i => $routeNameA){
-                $segmentsA = $this->getRouteSegments(
-                    uri_route: StringTool::getStringAfterFirst(needle: "/", haystack: $routesForMethod[$routeNameA]['path'])
-                );
+                $segmentsA = $this->getRouteSegments(trim($routesForMethod[$routeNameA]['path'], '/'));
 
                 for($j = $i + 1; $j < count($routeNames); $j++){
                     $routeNameB = $routeNames[$j];
-                    $segmentsB = $this->getRouteSegments(
-                        uri_route: StringTool::getStringAfterFirst(needle: "/", haystack: $routesForMethod[$routeNameB]['path'])
-                    );
+                    $segmentsB = $this->getRouteSegments(trim($routesForMethod[$routeNameB]['path'], '/'));
 
                     if(count($segmentsA) !== count($segmentsB)) continue;
 
@@ -219,10 +317,10 @@ final class Router
     }
 
     /**
-     * Returns the segments of the requested route (uri route)
+     * Returns the segments of a path without leading/trailing slashes
      *
      * @param string $uri_route
-     * @return array
+     * @return array<int, string>
      */
     private function getRouteSegments(string $uri_route): array
     {
@@ -231,59 +329,5 @@ final class Router
         }
 
         return explode("/", $uri_route);
-    }
-
-    /**
-     * Identifies the route parameters
-     *
-     * @param array $exploted_url_route - the route segments in the url
-     * @param array $exploted_loaded_route - the route segments of the possible configured route to check against
-     * @return array|false
-     */
-    private function identifyPathArgs(array $exploted_url_route, array $exploted_loaded_route): array
-    {
-        $params = [];
-
-        foreach($exploted_loaded_route as $index => $segment){
-            if(StringTool::isWrappedBetween(haystack: $segment, firstChar: '{', finalChar: '}')){
-                $varWithNoBraces = str_replace(['{', '}'], "", $segment);
-                $var_value_in_uri_segment = $exploted_url_route[$index];
-                $params[] = [
-                    "name" => "$varWithNoBraces",
-                    "type" => $this->identifyParamType($var_value_in_uri_segment),
-                    "position" => $index,
-                    "value" => $var_value_in_uri_segment,
-                ];
-            }
-        }
-
-        return $params;
-    }
-
-    /**
-     * Identifies the data type of the uri param using the uri segment value and the (possible) configured route segment
-     *
-     * @param string $var_value_in_uri_segment
-     * @return string
-     */
-    private function identifyParamType(string $var_value_in_uri_segment): string
-    {
-        if(empty($var_value_in_uri_segment)){
-            throw new \Exception("An error occured when trying to identify a parameter in the route to the resource");
-        }
-
-        $identifiedType = "string";
-        if(strtoupper($var_value_in_uri_segment) === "TRUE" || strtoupper($var_value_in_uri_segment) === "FALSE"){
-            $identifiedType = "boolean";
-        }
-        if(is_numeric($var_value_in_uri_segment)){
-            if(is_double($var_value_in_uri_segment)){
-                $identifiedType = "double";
-            }else{
-                $identifiedType = "integer";
-            }
-        }
-
-        return $identifiedType;
     }
 }

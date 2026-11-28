@@ -24,7 +24,7 @@ class BladeFacade implements TemplateBlueprint
      */
     public function __construct()
     {
-        $this->blade = require(__DIR__ . '/../../../config/templating/blade.php');
+        $this->blade = require(\Exhaust\Support\Paths::config('templating/blade.php'));
     }
 
     /**

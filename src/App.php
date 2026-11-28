@@ -16,6 +16,11 @@ use Exhaust\Routing\Router;
 use Exhaust\Request\Request;
 use Exhaust\Response\Commands;
 use Exhaust\DB\DBConnection\DatabaseHandler;
+use Exhaust\Exceptions\ExceptionRenderer;
+use Exhaust\Health\Health;
+use Exhaust\Response\Response;
+use Exhaust\Support\Paths;
+use Exhaust\Logging\LogContext;
 
 final class App extends Singleton
 {
@@ -83,7 +88,8 @@ final class App extends Singleton
     /**
      * Initialize values or properties in the singleton instance
      *
-     * @return void
+     * @return void the request, router, DB link and (unless headless) template engine are ready
+     * @throws LogicException when a storage directory can not be created or written
      */
     public function init(): void
     {
@@ -92,9 +98,7 @@ final class App extends Singleton
 
         ## sets the Request
         $this->request = new Request();
-
-        ## sets router
-        $this->router = new Router(require(__DIR__ . '/../config/routes.php'));
+        LogContext::set('request_id', $this->request->id());
 
         ## prepare empty commands
         $this->validatedCommands = new \stdClass;
@@ -103,13 +107,73 @@ final class App extends Singleton
         $this->dbLink = new DatabaseHandler();
 
         ## router (requires the routes defined for this app)
-        $routes = require $_SERVER["DOCUMENT_ROOT"] . "/../config/routes.php";
+        $routes = require Paths::config('routes.php');
         $this->router = new Router(routes: $routes);
+        Health::registerRoutes($this->router, $this->conf->health ?? null);
 
-        ## template engine
-        $this->templateExhaust = $this->getTemplateExhaustInstance();
-        $this->templateExhaust->addGlobal(name: 'DEBUG_FRONTEND', value: DEBUG_FRONTEND);
+        ## template engine (skipped in headless / API-only apps)
+        if (!$this->isHeadless()) {
+            $this->ensureStorageDirectories();
+            $this->templateExhaust = $this->getTemplateExhaustInstance();
+            $this->templateExhaust->addGlobal(name: 'DEBUG_FRONTEND', value: DEBUG_FRONTEND);
+        }
+    }
 
+    /**
+     * Tells whether the app runs without template engine (config "headless" => true).
+     *
+     * In headless mode every request is dispatched straight to its controller
+     * like an api route, and no template engine or front assets are loaded.
+     *
+     * @return bool
+     */
+    public function isHeadless(): bool
+    {
+        return (bool) ($this->conf->headless ?? false);
+    }
+
+    /**
+     * Creates the template compilation/cache directories when missing and
+     * checks they are writable, so a permission problem fails with a clear
+     * message instead of a generic 500 from the template engine.
+     *
+     * @return void the directories exist and are writable
+     * @throws LogicException when a directory can not be created or written
+     */
+    public function ensureStorageDirectories(): void
+    {
+        $tplConf = $this->conf->template_engine->configuration ?? null;
+        $dirs = [];
+        foreach (['pathToCompilation', 'pathToCache'] as $key) {
+            if (!empty($tplConf->{$key})) {
+                $dirs[] = Paths::base((string) $tplConf->{$key});
+            }
+        }
+
+        foreach ($dirs as $dir) {
+            if (!is_dir($dir) && !@mkdir($dir, 0775, true) && !is_dir($dir)) {
+                throw new LogicException("No se pudo crear el directorio '{$dir}'. Verifica que el usuario de PHP (" . self::phpUser() . ") tenga permisos de escritura sobre su carpeta padre.");
+            }
+            if (!is_writable($dir)) {
+                throw new LogicException("El directorio '{$dir}' no tiene permisos de escritura para el usuario de PHP (" . self::phpUser() . "). Ej: chown -R www-data:www-data storage/");
+            }
+        }
+    }
+
+    /**
+     * Returns the name of the OS user running PHP, for error messages.
+     *
+     * @return string
+     */
+    private static function phpUser(): string
+    {
+        if (function_exists('posix_geteuid') && function_exists('posix_getpwuid')) {
+            $info = posix_getpwuid(posix_geteuid());
+            if (is_array($info) && isset($info['name'])) {
+                return $info['name'];
+            }
+        }
+        return (string) get_current_user();
     }
 
     /**
@@ -256,11 +320,20 @@ final class App extends Singleton
      * + handles the request
      * + routes the request to the controller
      * + sends the response back to the client
-     * @return void
+     *
+     * api/raw routes (and every route in headless mode) skip the SPA flow:
+     * they reach the controller whatever the headers, and its Response is sent.
+     *
+     * @return void the response is written to the output
      */
     public function run(): void
     {
         if(!$this->request->shouldBeIgnored){
+
+            ## the route is matched first so errors below know the route type
+            $route = $this->router->match($this->request->getRequestMethod(), (string) $this->request->uri->path);
+            $this->request->route = $route;
+            $this->request->routeParams = $route['params'] ?? [];
 
             ## validates remote address is allowed
             $this->validateRemoteAddress();
@@ -268,11 +341,26 @@ final class App extends Singleton
             ## if app uses jwt token then tries to validate it
             $this->validateJwtToken();
 
+            $isDirect = $this->isHeadless()
+                || ($route !== null && $this->request->isApiRoute())
+                // nothing to render for a webhook/JSON client hitting an unknown path: answer 404/405
+                || ($route === null && $this->request->isNavigation()
+                    && (!in_array($this->request->getRequestMethod(), ['GET', 'HEAD'], true) || $this->request->wantsJson()));
+
+            if ($isDirect) {
+                $this->dispatchDirect();
+                return;
+            }
+
             $commands = [];
             if($this->request->isAsync()){
 
                 // routes the action to the controller
                 $commands = $this->router->direct();
+                if (!is_array($commands)) {
+                    self::toResponse($commands)->send();
+                    return;
+                }
             }elseif($this->request->isNavigation()){
 
                 // echoes to the front controller
@@ -296,8 +384,55 @@ final class App extends Singleton
     }
 
     /**
+     * Dispatches the request straight to its controller and sends the result.
+     *
+     * Errors on api/raw routes become JSON/text error responses here, so the
+     * status code is right even before the global handler runs.
+     *
+     * @return void the response is written to the output
+     * @throws \Throwable errors of non-api routes are rethrown to the global handler
+     */
+    private function dispatchDirect(): void
+    {
+        try {
+            $result = $this->router->dispatch($this->request);
+        } catch (\Throwable $e) {
+            if (!$this->request->isApiRoute() && !$this->isHeadless()) {
+                throw $e;
+            }
+            ExceptionRenderer::render(
+                $e,
+                $this->request,
+                (bool) ($this->conf->debug->backend ?? false),
+                (bool) ($this->conf->exception->show_trace ?? false)
+            )->send();
+            return;
+        }
+
+        self::toResponse($result)->send();
+    }
+
+    /**
+     * Normalizes what a controller returned into a Response.
+     *
+     * Response → as is; null → 204; string → text/plain; anything else → JSON.
+     *
+     * @param mixed $result
+     * @return Response
+     */
+    public static function toResponse(mixed $result): Response
+    {
+        return match (true) {
+            $result instanceof Response => $result,
+            $result === null => Response::noContent(),
+            is_string($result) => Response::text($result),
+            default => Response::json($result),
+        };
+    }
+
+    /**
      * Sends back the response to the client
-     * @return void
+     * @return void the commands are echoed as HTML or JSON
      */
     private function sendResponse(): void
     {
@@ -347,7 +482,7 @@ final class App extends Singleton
      */
     private function validateRemoteAddress(): void
     {
-        if($this->conf->access->validate_remote_request_address){
+        if($this->conf->access->validate_remote_request_address ?? false){
             $remoteIp = $this->request->getRemoteAddress();
             if(!in_array($remoteIp, (array)$this->conf->access->allowed_remote_request_addresses)){
                 throw new \Exception('El origen de su solicitud no tiene permitido el acceso a la app ('. $remoteIp .')');
@@ -362,7 +497,7 @@ final class App extends Singleton
      */
     private function validateJwtToken(): void
     {
-        if($this->conf->jwt->uses_token){
+        if($this->conf->jwt->uses_token ?? false){
             $this->conf->jwt->token = $this->getBearerToken();
         }
     }

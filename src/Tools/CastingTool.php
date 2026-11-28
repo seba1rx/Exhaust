@@ -12,7 +12,11 @@ class CastingTool
      */
     public static function arrayToObject(array $input): object
     {
-         return json_decode(json_encode($input));
+        // json_encode([]) is "[]", which decodes back to an array and breaks the object return type
+        if (empty($input)) {
+            return new \stdClass();
+        }
+        return json_decode(json_encode($input));
     }
 
     /**

@@ -468,6 +468,7 @@ class Commands
                                 case "title":
                                 case "html":
                                 case "text":
+                                case "icon":
                                     if(empty(trim($conf))) throw new \Exception("Comando '{$commandName}' de tipo '{$dialog_type}' en item '{$conf_item}' debe indicar un texto");
                                     break;
                                 case "buttons":

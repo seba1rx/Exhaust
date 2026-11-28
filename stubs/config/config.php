@@ -205,5 +205,20 @@ return [
         // "MY_STRING_CONSTANT" => "some value",
         // "MY_BOOL_CONSTANT" => TRUE,
         // "MY_INT_CONSTANT" => 123,
-    ]
+    ],
+    /**
+     * Headless / API-only mode: no template engine is loaded and every
+     * route is dispatched straight to its controller (like ->api() routes).
+     */
+    "headless" => false,
+    /**
+     * Built-in liveness (/health) and readiness (/ready) endpoints.
+     * They are skipped when the app defines its own route on the same path.
+     * Add readiness checks with Exhaust\Health\Health::check('name', fn () => true).
+     */
+    "health" => [
+        "enabled" => true,
+        "live_path" => "/health",
+        "ready_path" => "/ready",
+    ],
 ];

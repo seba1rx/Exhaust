@@ -1,39 +1,64 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Exhaust\Routing;
 
 use Exhaust\Tools\StringTool;
 
+/**
+ * Collects the route definitions of the app (config/routes.php).
+ *
+ *   $routes = new Route();
+ *   $routes->get('/', [Wellcome::class, 'showLandingPage'])->name('base');
+ *
+ *   $routes->group(['prefix' => 'webhooks', 'type' => 'api', 'middleware' => ['throttle:120,60']], function (Route $r) {
+ *       $r->post('/uber', [UberWebhook::class, 'receive'])->middleware([VerifyUberSignature::class]);
+ *   });
+ *
+ *   return $routes->all();
+ *
+ * Route types:
+ *  - 'spa' (default): the classic Engeen flow. Navigation requests render the
+ *    main template; XHR/fetch requests reach the controller, which returns Commands.
+ *  - 'api': always dispatched to the controller, whatever the headers. The
+ *    controller returns a Response (or an array, sent as JSON). Errors are JSON.
+ *  - 'raw': like 'api', but errors are plain text (for clients that are not JSON).
+ */
 class Route
 {
+    /** Route types accepted by type() and groups */
+    public const TYPES = ['spa', 'api', 'raw'];
 
     /**
-     * Hydrated with the routes defined in Exhaust/routes.php
-     * @var array
+     * Hydrated with the routes defined in config/routes.php
+     * @var array<string, array<string, array<string, mixed>>>
      */
     private $routes = [
         "GET" => [],
         "POST" => [],
         "PUT" => [],
+        "PATCH" => [],
         "DELETE" => [],
     ];
 
     /**
-     * Placeholder for the name of the route in the process of route
-     * identification, if the route does not define a name then the
-     * placeholder value is used to name that route.
-     *
-     * This property is used to identify the route that is being defined
-     * by the chained methods until the last chained method.
-     * @var string
+     * Method and name of the route the chained calls apply to
+     * @var array{0: string, 1: string}|null
      */
-    private $currentRouteName = null;
+    private ?array $current = null;
+
+    /**
+     * Attributes of the groups being defined, outermost first
+     * @var array<int, array<string, mixed>>
+     */
+    private array $groupStack = [];
 
     /**
      * Creates a GET route
      *
      * @param string $path
-     * @param array $action
+     * @param array $action [Controller::class, 'method'] or [InvokableController::class]
      * @return Route
      */
     public function registerGetRoute(string $path, array $action): Route
@@ -45,7 +70,7 @@ class Route
      * Creates a POST route
      *
      * @param string $path
-     * @param array $action
+     * @param array $action [Controller::class, 'method'] or [InvokableController::class]
      * @return Route
      */
     public function registerPostRoute(string $path, array $action): Route
@@ -57,7 +82,7 @@ class Route
      * Creates a PUT route
      *
      * @param string $path
-     * @param array $action
+     * @param array $action [Controller::class, 'method'] or [InvokableController::class]
      * @return Route
      */
     public function registerPutRoute(string $path, array $action): Route
@@ -69,12 +94,105 @@ class Route
      * Creates a DELETE route
      *
      * @param string $path
-     * @param array $action
+     * @param array $action [Controller::class, 'method'] or [InvokableController::class]
      * @return Route
      */
     public function registerDeleteRoute(string $path, array $action): Route
     {
         return $this->registerRoute("DELETE", $path, $action);
+    }
+
+    /**
+     * Short alias of registerGetRoute().
+     *
+     * @param string $path
+     * @param array $action
+     * @return Route
+     */
+    public function get(string $path, array $action): Route
+    {
+        return $this->registerRoute("GET", $path, $action);
+    }
+
+    /**
+     * Short alias of registerPostRoute().
+     *
+     * @param string $path
+     * @param array $action
+     * @return Route
+     */
+    public function post(string $path, array $action): Route
+    {
+        return $this->registerRoute("POST", $path, $action);
+    }
+
+    /**
+     * Short alias of registerPutRoute().
+     *
+     * @param string $path
+     * @param array $action
+     * @return Route
+     */
+    public function put(string $path, array $action): Route
+    {
+        return $this->registerRoute("PUT", $path, $action);
+    }
+
+    /**
+     * Creates a PATCH route.
+     *
+     * @param string $path
+     * @param array $action
+     * @return Route
+     */
+    public function patch(string $path, array $action): Route
+    {
+        return $this->registerRoute("PATCH", $path, $action);
+    }
+
+    /**
+     * Short alias of registerDeleteRoute().
+     *
+     * @param string $path
+     * @param array $action
+     * @return Route
+     */
+    public function delete(string $path, array $action): Route
+    {
+        return $this->registerRoute("DELETE", $path, $action);
+    }
+
+    /**
+     * Defines routes that share attributes.
+     *
+     * Supported attributes:
+     *  - 'prefix'     => 'webhooks'          (prepended to every path)
+     *  - 'type'       => 'api' | 'raw' | 'spa'
+     *  - 'middleware' => [...]               (route middlewares, run before the route's own)
+     *  - 'as'         => 'webhooks.'         (prepended to route names)
+     *
+     * Groups can be nested; prefixes, names and middlewares accumulate and the
+     * innermost type wins.
+     *
+     * @param array<string, mixed> $attributes
+     * @param callable(Route): void $routes defines the routes of the group
+     * @return Route
+     * @throws \InvalidArgumentException on an unknown type
+     */
+    public function group(array $attributes, callable $routes): Route
+    {
+        if (isset($attributes['type'])) {
+            $this->assertType((string) $attributes['type']);
+        }
+
+        $this->groupStack[] = $attributes;
+        try {
+            $routes($this);
+        } finally {
+            array_pop($this->groupStack);
+        }
+
+        return $this;
     }
 
     /**
@@ -89,13 +207,24 @@ class Route
     {
         $action_assoc = $this->bindActionProperties($action);
 
-        $this->currentRouteName = StringTool::generateRandomSerial();
+        $name = StringTool::generateRandomSerial();
+        $type = 'spa';
+        $pipeline = [];
+        $prefix = '';
+        foreach ($this->groupStack as $group) {
+            $prefix .= '/' . trim((string) ($group['prefix'] ?? ''), '/');
+            $type = $group['type'] ?? $type;
+            $pipeline = array_merge($pipeline, (array) ($group['middleware'] ?? []));
+        }
 
-        $this->routes[$method][$this->currentRouteName] = [
-            "path" => $path,
+        $this->routes[$method][$name] = [
+            "path" => self::joinPath($prefix, $path),
             "class" => $action_assoc['class'],
             "function" => $action_assoc['function'],
+            "type" => $type,
+            "pipeline" => $pipeline,
         ];
+        $this->current = [$method, $name];
 
         return $this;
     }
@@ -115,50 +244,109 @@ class Route
     }
 
     /**
-     * Assigns a name to the current route
+     * Assigns a name to the current route (prefixed by the groups' 'as').
      *
      * @param string $name  the string to be used to name the route
      * @return Route
      */
     public function name(string $name): Route
     {
-        foreach($this->routes as $method => $routeData){
-            foreach($routeData as $iteratedRouteName => $iteratedRouteDetails){
-                if($iteratedRouteName === $this->currentRouteName){
-                    if($this->currentRouteName != $name){
-                        // unset the route with the generic name
-                        unset($this->routes[$method][$this->currentRouteName]);
-                        // drop the genereic route name and set the defined $name value in $this->currentRouteName
-                        $this->currentRouteName = $name;
-                        // set the route using the given $name
-                        $this->routes[$method][$name] = $iteratedRouteDetails;
-                    }
-                    break 2;
-                }
-            }
+        if ($this->current === null) {
+            return $this;
+        }
+
+        $prefix = implode('', array_map(static fn (array $g): string => (string) ($g['as'] ?? ''), $this->groupStack));
+        $name = $prefix . $name;
+
+        [$method, $currentName] = $this->current;
+        if ($currentName !== $name) {
+            $details = $this->routes[$method][$currentName];
+            unset($this->routes[$method][$currentName]);
+            $this->routes[$method][$name] = $details;
+            $this->current = [$method, $name];
         }
 
         return $this;
     }
 
     /**
-     * Adds middlewares to the current route
+     * Adds legacy middlewares to the current route.
+     *
+     * These are short class names under App\Middlewares that the app's base
+     * Controller runs in its constructor. For middlewares run by the
+     * framework itself (with short-circuit support) use middleware().
      *
      * @param array $middlewares
-     * @return void
+     * @return Route
      */
     public function middlewares(array $middlewares): Route
     {
-        foreach($this->routes as $routeMethod => $routeData){
-            foreach($routeData as $routeName => $routeDetails){
-                if($routeName === $this->currentRouteName){
-                    $this->routes[$routeMethod][$routeName]["middlewares"] = $middlewares;
-                    break 2;
-                }
-            }
+        if ($this->current !== null) {
+            [$method, $name] = $this->current;
+            $this->routes[$method][$name]["middlewares"] = $middlewares;
         }
 
         return $this;
+    }
+
+    /**
+     * Adds route middlewares (RouteMiddlewareBlueprint specs) to the current route.
+     *
+     * They run after the group middlewares and before the controller:
+     *   ->middleware([VerifyHmac::class, 'throttle:60,60'])
+     *
+     * @param array<int, mixed>|string|\Closure $middleware one spec or a list of specs
+     * @return Route
+     */
+    public function middleware(array|string|\Closure $middleware): Route
+    {
+        if ($this->current !== null) {
+            [$method, $name] = $this->current;
+            $list = is_array($middleware) ? $middleware : [$middleware];
+            $this->routes[$method][$name]["pipeline"] = array_merge($this->routes[$method][$name]["pipeline"], $list);
+        }
+
+        return $this;
+    }
+
+    /**
+     * Sets the type of the current route.
+     *
+     * @param string $type 'spa', 'api' or 'raw'
+     * @return Route
+     * @throws \InvalidArgumentException on an unknown type
+     */
+    public function type(string $type): Route
+    {
+        $this->assertType($type);
+        if ($this->current !== null) {
+            [$method, $name] = $this->current;
+            $this->routes[$method][$name]["type"] = $type;
+        }
+
+        return $this;
+    }
+
+    /**
+     * Marks the current route as an API route: always dispatched to the
+     * controller (no X-Requested-With needed), JSON errors.
+     *
+     * @return Route
+     */
+    public function api(): Route
+    {
+        return $this->type('api');
+    }
+
+    /**
+     * Marks the current route as a raw route: always dispatched to the
+     * controller, plain-text errors.
+     *
+     * @return Route
+     */
+    public function raw(): Route
+    {
+        return $this->type('raw');
     }
 
     /**
@@ -175,4 +363,33 @@ class Route
         return $this->routes;
     }
 
+    /**
+     * Joins a group prefix and a route path into a normalized path.
+     *
+     * @param string $prefix e.g. '/webhooks'
+     * @param string $path e.g. '/uber'
+     * @return string e.g. '/webhooks/uber'
+     */
+    private static function joinPath(string $prefix, string $path): string
+    {
+        $segments = array_filter(
+            array_merge(explode('/', $prefix), explode('/', $path)),
+            static fn (string $s): bool => $s !== ''
+        );
+        return '/' . implode('/', $segments);
+    }
+
+    /**
+     * Validates a route type.
+     *
+     * @param string $type
+     * @return void returns normally when the type is valid
+     * @throws \InvalidArgumentException on an unknown type
+     */
+    private function assertType(string $type): void
+    {
+        if (!in_array($type, self::TYPES, true)) {
+            throw new \InvalidArgumentException("Unknown route type '{$type}', expected one of: " . implode(', ', self::TYPES));
+        }
+    }
 }

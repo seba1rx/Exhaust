@@ -94,9 +94,12 @@ $routes->registerDeleteRoute('/session', [\App\Controllers\Logout::class]);
 | GET | `registerGetRoute($path, $action)` |
 | POST | `registerPostRoute($path, $action)` |
 | PUT | `registerPutRoute($path, $action)` |
+| PATCH | `patch($path, $action)` |
 | DELETE | `registerDeleteRoute($path, $action)` |
 
-Route parameters wrapped in `{braces}` are captured and type-cast automatically (int, float, bool, string).
+Short aliases `get()`, `post()`, `put()`, `patch()` and `delete()` do the same.
+
+Route parameters wrapped in `{braces}` are passed to the action in declaration order, followed by the payload array: `show(int $id, array $payload)`. They also stay available as `app()->request->routeParam('id')`. Every literal segment must match, and an unknown method on a known path answers 405.
 
 ---
 
@@ -742,6 +745,212 @@ $response->send();
 
 ---
 
+## Server-to-server APIs (webhooks, integrations)
+
+The SPA flow above needs `X-Requested-With`. Webhooks, payment callbacks and other servers never send it, so routes can be declared as **api** or **raw**: they always reach the controller, whatever the headers.
+
+```php
+use Exhaust\Http\Middleware\HmacSignature;
+use Exhaust\Http\Middleware\Idempotent;
+
+$routes->group(['prefix' => 'webhooks', 'type' => 'api', 'middleware' => ['throttle:120,60']], function (Route $r) {
+    $r->post('/uber', [UberWebhook::class, 'receive'])
+      ->middleware([
+          new HmacSignature(secret: fn (Request $req) => Store::secretFor($req->json()['store_id'] ?? null), header: 'X-Uber-Signature'),
+          new Idempotent(fn (Request $req) => $req->json()['event_id'] ?? null),
+      ])
+      ->name('webhooks.uber');
+});
+
+$routes->get('/status', [StatusController::class])->api();   // single route
+```
+
+| Type | Dispatch | Errors |
+|------|----------|--------|
+| `spa` (default) | navigation renders the main template, XHR/fetch reach the controller | Commands (dialog) / HTML 500 page |
+| `api` | always the controller | JSON `{error, code, request_id}` with the right status |
+| `raw` | always the controller | `text/plain` |
+
+Set `"headless" => true` in `config/config.php` for an API-only app: no template engine is loaded and every route behaves like `api`.
+
+### Responses
+
+Controllers return a `Response` (no more `echo` + `exit`). Arrays are sent as JSON, strings as text, `null` as 204.
+
+```php
+use Exhaust\Response\Response;
+
+return Response::json(['status' => 'queued'], 202);
+return Response::noContent();
+return Response::text('pong')->header('Cache-Control', 'no-store');
+throw new HttpException(422, 'Invalid order', details: ['field' => 'items']);
+```
+
+Unexpected exceptions on api routes answer a generic 500. The message is shown only when `debug.backend` is on.
+
+### Request: raw body and headers
+
+```php
+$request = app()->request;
+$request->rawBody();                 // exact bytes received (for HMAC checks)
+$request->json();                    // decoded body, HttpException 400 when invalid
+$request->header('X-Signature');     // case-insensitive
+$request->bearerToken();
+$request->id();                      // X-Request-Id or a generated one
+$request->routeParam('id');
+Request::create('POST', '/webhooks/uber', ['X-Signature' => $sig], $body);   // tests, CLI
+```
+
+### Route middlewares
+
+Run by the router around the controller, they can short-circuit by returning a `Response` or throwing an `HttpException`. Implement `Exhaust\Contracts\RouteMiddlewareBlueprint` (`handle(Request $request, \Closure $next): mixed`), or use a closure.
+
+| Middleware | Alias | Purpose |
+|------------|-------|---------|
+| `ApiToken` | `token` | Bearer / header token, static list or resolver |
+| `HmacSignature` | `hmac` | HMAC of the raw body, per-request secret, optional timestamp window |
+| `RateLimit` | `throttle:60,60` | fixed window per IP or custom key, 429 + `Retry-After` |
+| `IpAllowlist` | `ip:10.0.0.0/8,1.2.3.4` | IPv4/IPv6 and CIDR |
+| `Idempotent` | `idempotent:Idempotency-Key` | answers 200 to repeated events without running the controller |
+| `Tenancy\ResolveTenant` | | sets the current tenant |
+
+Legacy `->middlewares([...])` (short names run by the app's base Controller) keep working unchanged.
+
+### Health
+
+`GET /health` (liveness) and `GET /ready` (registered checks, 503 when one fails) are added unless the app defines those paths. Register checks with `Health::check('queue', fn () => Queue::driver()->size('webhooks') < 10000 ?: 'backlog')`. Configure under `"health"` in the config.
+
+---
+
+## Queues and workers
+
+```php
+final class ProcessUberOrder extends \Exhaust\Queue\Job
+{
+    public int $tries = 5;              // then moved to failed_jobs
+    public int $timeout = 60;
+    public ?string $queue = 'webhooks';
+
+    public function __construct(public readonly string $eventId, public readonly string $raw) {}
+
+    public function uniqueKey(): ?string { return 'uber:' . $this->eventId; }   // dedup while pending
+    public function backoff(int $attempt): int { return 30 * $attempt; }         // default: 10s, 20s, 40s…
+    public function handle(): void { /* … */ }
+}
+
+Queue::push(new ProcessUberOrder($id, $request->rawBody()));
+```
+
+- Drivers: `DatabaseQueue` (default; MySQL 8+/MariaDB 10.6+, `FOR UPDATE SKIP LOCKED`) and `MemoryQueue`. Plug Redis/SQS by implementing `QueueBlueprint` and calling `Queue::use()`.
+- Tables: `php bin/engeen queue:table` writes a migration for `jobs`, `failed_jobs`, `idempotency_keys` and `audit_events`.
+- Worker: `php bin/engeen queue:work --queue=webhooks,default`. SIGTERM finishes the current job first. A job over its timeout kills the worker (needs `pcntl`) and is retried later.
+- Failed jobs: `queue:failed`, `queue:retry <id|all>`, `queue:forget <id>`, `queue:flush`.
+- The current tenant is stored with the job and restored by the worker.
+- `Idempotency::once('key', fn () => …)` and the `Idempotent` middleware use `Idempotency::store()` (cache by default, `DatabaseIdempotencyStore` for several hosts).
+
+## Console, migrations and scheduler
+
+Copy `stubs/bin/engeen` to `bin/` and `stubs/config/console.php` to `config/`. Run `php bin/engeen list` to see every command.
+
+```php
+// config/console.php
+return [
+    'commands' => [App\Console\Commands\RefreshTokens::class],
+    'schedule' => function (Schedule $s): void {
+        $s->command('tokens:refresh')->everyMinutes(5)->withoutOverlapping();
+        $s->job(new SyncMenus())->hourly();
+        $s->call(fn () => (new DatabaseIdempotencyStore())->prune())->dailyAt('03:30')->timezone('America/Santiago');
+    },
+];
+```
+
+- Commands extend `Exhaust\Console\Command` (`$signature`, `$description`, `handle(): int`).
+- Migrations: `make:migration create_orders_table --create=orders`, `migrate`, `migrate:status`, `migrate:rollback [--step=N]`. Files return `new class extends Exhaust\DB\Migrations\Migration` and use `$this->schema()`.
+- Scheduler: one cron line `* * * * * php bin/engeen schedule:run`, or `schedule:work` as a container process.
+- Generators: `make:controller [--api]`, `make:model [--tenant]`, `make:job`, `make:command`, `make:middleware`. Also `route:list`, `db:seed`, `config:cache`, `config:clear` and `tenancy:audit`.
+
+## Outgoing HTTP and OAuth2
+
+```php
+$tokens = new ClientCredentials('https://auth.uber.com/oauth/v2/token', $clientId, $clientSecret, scope: 'eats.order', cacheKey: "uber:{$storeId}");
+
+$uber = Http::client()
+    ->baseUrl('https://api.uber.com/v1/eats')
+    ->withOAuth($tokens)          // cached token, one process renews it, renewed once on 401
+    ->retry(3, 500)              // 429/5xx/connection errors, honors Retry-After
+    ->timeout(10)
+    ->withLogger(Log::channel('integrations'));   // secrets redacted
+
+$order = $uber->get("/orders/{$id}")->throw()->json();
+```
+
+It runs on the `curl` extension, with no extra dependency. Use `Http::fake([...])` in tests. `DriverManager` registers named adapters (`$platforms->extend('uber', fn () => new UberAdapter(...))`).
+
+## Multitenancy
+
+```php
+class Order extends Model
+{
+    use \Exhaust\Tenancy\BelongsToTenant;   // const TENANT_COLUMN = 'empresa_id' (default)
+}
+
+Tenant::set($empresaId);       // or the ResolveTenant middleware
+Order::all();                  // WHERE orders.empresa_id = ?
+Order::allTenants()->count();  // deliberate cross-tenant query
+```
+
+A query on a tenant model with no tenant set **throws** instead of returning every company's rows. New rows get the tenant automatically, and changing it is refused. `php bin/engeen tenancy:audit` lists models whose table has the column but no trait.
+
+## Encryption and secrets
+
+- `Crypt::encrypt()` / `decrypt()` (AES-256-GCM). Keys come from `APP_KEY=kid:base64:…`, and old keys stay readable through `APP_KEYS_OLD`, which allows rotation.
+- Eloquent casts `Security\Casts\Encrypted` and `EncryptedArray`. Add the `HidesEncryptedAttributes` trait to leave them out of `toArray()`.
+- `Redactor::redact($array)` masks tokens, passwords and signatures. `JsonLogger` and the HTTP client use it.
+
+## Environment, configuration and logging
+
+```php
+// bootstrap.php
+Exhaust\Config\Env::load(APP_ROOT, required: ['APP_ENV', 'APP_KEY', 'DB_PASSWORD']);   // fails early with the missing list
+$conf = Exhaust\Config\Config::load(APP_ROOT . '/config/config.php', APP_ROOT . '/storage/cache/config.php');
+
+env('DB_HOST', 'localhost');
+config('health.enabled', true);      // dot notation over app()->conf
+
+Log::configure(['channels' => ['webhooks' => ['path' => 'storage/logs/webhooks.log']]]);
+Log::channel('webhooks')->info('Order {id} received', ['id' => $id]);   // one JSON line, with request_id and tenant
+AuditLog::record('uber.order.created', $request->json(), reference: $eventId, raw: $request->rawBody());
+```
+
+Keep secrets in `.env` or the container environment only, and never commit them.
+
+## Testing helpers
+
+```php
+final class UberWebhookTest extends TestCase
+{
+    use \Exhaust\Testing\InteractsWithHttp;
+
+    public function test_webhook(): void
+    {
+        Queue::fake();
+        [$headers, $body] = $this->signed('secret', ['event_id' => 'e1'], 'X-Uber-Signature');
+
+        $this->http('POST', '/webhooks/uber', $headers, $body)->assertStatus(202)->assertJsonPath('status', 'queued');
+        $this->assertCount(1, Queue::pushed(ProcessUberOrder::class));
+        $this->assertTenantScoped(Order::class);
+    }
+}
+```
+
+`InteractsWithDatabase::migrateFresh($connection, $path)` rebuilds a test database. Fakes: `Queue::fake()`, `Http::fake()`, `ArrayCache`.
+
+## Docker
+
+`stubs/docker/` has a reference `Dockerfile`, an `entrypoint.sh` (creates `storage/` owned by `www-data`, optional `RUN_MIGRATIONS=1` and `CACHE_CONFIG=1`) and a `supervisord.conf` that runs Apache, the queue worker and the scheduler. When a storage directory is not writable, the app fails with a message naming the directory and the PHP user, instead of a generic 500.
+
+---
+
 ## Template engines
 
 Configured in `config/config.php → template_engine.use`. All engines share the same rendering API.
@@ -756,7 +965,7 @@ app()->render('folder/template.html.twig', ['user' => $user]);
 | `smarty` | Smarty |
 | `piston` | Piston — built-in, PHP-native, no compilation |
 | `plates` | Plates |
-| `blade` | Blade (via `jenssegers/blade`) |
+| `blade` | Blade (via `illuminate/view`) |
 
 ---
 

@@ -10,7 +10,6 @@ namespace Exhaust\Logging;
 final class TxtLog{
 
     private static $separator = "\r\r##################################################\r\r" . PHP_EOL;
-    private static $now = "\r\r" . date('Y-m-d H:i:s') . "\r\r" . PHP_EOL;
 
     /**
      * opens a txt log file and writes content into it

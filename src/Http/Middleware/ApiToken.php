@@ -1,0 +1,63 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Exhaust\Http\Middleware;
+
+use Exhaust\Contracts\RouteMiddlewareBlueprint;
+use Exhaust\Exceptions\HttpException;
+use Exhaust\Request\Request;
+
+/**
+ * Service-to-service authentication with a static token.
+ *
+ * Reads "Authorization: Bearer <token>" (or a custom header) and checks it
+ * against a list of tokens or a resolver. A resolver may return the
+ * authenticated client (any truthy value), which is stored in
+ * $request->attributes['api_client'].
+ *
+ *   new ApiToken(['token-a', 'token-b'])
+ *   new ApiToken(fn (string $token, Request $r) => ApiClient::findByToken($token))
+ */
+class ApiToken implements RouteMiddlewareBlueprint
+{
+    /**
+     * @param string|array<int, string>|\Closure(string, Request): mixed $tokens valid token(s) or a resolver
+     * @param string|null $header custom header to read instead of the bearer token
+     */
+    public function __construct(
+        private readonly string|array|\Closure $tokens,
+        private readonly ?string $header = null,
+    ) {
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * @throws HttpException 401 when the token is missing or not valid
+     */
+    public function handle(Request $request, \Closure $next): mixed
+    {
+        $token = $this->header === null ? $request->bearerToken() : $request->header($this->header);
+        if ($token === null || $token === '') {
+            throw new HttpException(401, 'Missing API token', ['WWW-Authenticate' => 'Bearer']);
+        }
+
+        if ($this->tokens instanceof \Closure) {
+            $client = ($this->tokens)($token, $request);
+            if (!$client) {
+                throw new HttpException(401, 'Invalid API token', ['WWW-Authenticate' => 'Bearer']);
+            }
+            $request->attributes['api_client'] = $client;
+            return $next($request);
+        }
+
+        foreach ((array) $this->tokens as $valid) {
+            if (is_string($valid) && $valid !== '' && hash_equals($valid, $token)) {
+                return $next($request);
+            }
+        }
+
+        throw new HttpException(401, 'Invalid API token', ['WWW-Authenticate' => 'Bearer']);
+    }
+}

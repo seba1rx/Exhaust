@@ -26,7 +26,7 @@ class PlatesFacade implements TemplateBlueprint
      */
     public function __construct()
     {
-        $this->engine = require(__DIR__ . '/../../../config/templating/plates.php');
+        $this->engine = require(\Exhaust\Support\Paths::config('templating/plates.php'));
     }
 
     /**

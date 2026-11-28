@@ -1,0 +1,18 @@
+#!/usr/bin/env php
+<?php
+
+/**
+ * Console entry point: php bin/engeen <command>
+ *
+ * Copy to <app>/bin/engeen. Commands and the schedule are declared in config/console.php.
+ *   php bin/engeen list
+ *   php bin/engeen queue:work --queue=webhooks
+ *   php bin/engeen schedule:run        (cron: * * * * *)
+ *   php bin/engeen migrate
+ */
+
+declare(strict_types=1);
+
+require __DIR__ . '/../bootstrap.php';
+
+exit(Exhaust\Console\Kernel::fromConfig(__DIR__ . '/../config/console.php')->run());
