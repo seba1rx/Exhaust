@@ -130,11 +130,11 @@ const Engeen = {
 
                 // 4xx/5xx answers of the framework carry commands (log + dialog): run them
                 if (Engeen.hasCommands(data)) {
-                    Engeen.executeCommands(data);
+                    await Engeen.executeCommands(data);
                 } else if (!res.ok || data === null) {
                     Engeen.request.onError(res.status, data);
                 } else {
-                    Engeen.executeCommands(data);
+                    await Engeen.executeCommands(data);
                 }
             }
 
@@ -173,19 +173,84 @@ const Engeen = {
      */
     hasCommands: (obj) => {
         if (obj === null || typeof obj !== 'object' || Array.isArray(obj)) return false;
-        return ['html', 'script', 'console_log', 'log', 'dialog', 'toast', 'assignValue']
+        return ['html', 'script', 'console_log', 'log', 'dialog', 'toast', 'assignValue', 'includeScript', 'includeCss']
             .some((key) => typeof obj[key] !== 'undefined');
     },
 
     /**
-     * Process the command object received from the server.
-     * @param {Object} response
+     * URLs of the scripts/stylesheets already added by includeScript/includeCss
+     * @type {Set<string>}
      */
-    executeCommands: (response) => {
+    _loadedAssets: new Set(),
+
+    /**
+     * Load the includeCss and includeScript assets of a response.
+     *
+     * Stylesheets are appended to <head>; scripts are appended to <body> one
+     * after the other, each waiting for the previous to load, so a script can
+     * depend on the one before it. Assets already on the page are skipped.
+     * A file that fails to load is logged and does not stop the rest.
+     *
+     * @param {Object} response
+     * @returns {Promise<void>} resolves once every asset loaded or failed
+     */
+    loadAssets: async (response) => {
+        const d = Boolean(typeof DEBUG_FRONTEND !== 'undefined' ? DEBUG_FRONTEND : false);
+        const onPage = (tag, attr, url) => Array.from(document.getElementsByTagName(tag))
+            .some((el) => el.getAttribute(attr) === url);
+        const load = (el, url) => new Promise((resolve) => {
+            el.onload = () => resolve();
+            el.onerror = () => {
+                // the next attempt for this URL should try again
+                Engeen._loadedAssets.delete(url);
+                Engeen.console.error('Could not load asset', url);
+                resolve();
+            };
+        });
+
+        for (const url of Array.isArray(response.includeCss) ? response.includeCss : []) {
+            if (Engeen._loadedAssets.has(url) || onPage('link', 'href', url)) continue;
+            Engeen._loadedAssets.add(url);
+            if (d) Engeen.console.debug('includeCss', url);
+            const link = document.createElement('link');
+            link.rel = 'stylesheet';
+            link.href = url;
+            const loaded = load(link, url);
+            document.head.appendChild(link);
+            await loaded;
+        }
+
+        for (const url of Array.isArray(response.includeScript) ? response.includeScript : []) {
+            if (Engeen._loadedAssets.has(url) || onPage('script', 'src', url)) continue;
+            Engeen._loadedAssets.add(url);
+            if (d) Engeen.console.debug('includeScript', url);
+            const script = document.createElement('script');
+            script.src = url;
+            // dynamic scripts are async by default; keep them in the declared order
+            script.async = false;
+            const loaded = load(script, url);
+            document.body.appendChild(script);
+            await loaded;
+        }
+    },
+
+    /**
+     * Process the command object received from the server.
+     * includeCss/includeScript assets are loaded first, so the html and
+     * script commands of the same response can use them.
+     * @param {Object} response
+     * @returns {Promise<void>} resolves when every command ran
+     */
+    executeCommands: async (response) => {
         const d = Boolean(typeof DEBUG_FRONTEND !== 'undefined' ? DEBUG_FRONTEND : false);
         if (d) Engeen.console.debug('handling response', response);
 
         let commands = 0;
+
+        if (Array.isArray(response.includeCss) || Array.isArray(response.includeScript)) {
+            commands++;
+            await Engeen.loadAssets(response);
+        }
 
         // html — assign innerHTML to elements by id
         if (typeof response.html !== 'undefined') {

@@ -282,4 +282,49 @@ final class CommandsTest extends TestCase
         $dialog = Commands::dialogBuilder(icon: 'info', showLoading: true);
         $this->assertTrue($dialog['showLoading']);
     }
+
+    // --- includeScript / includeCss ---
+
+    public function test_include_script_queues_urls_in_order_without_duplicates(): void
+    {
+        Commands::includeScript('/assets/js/a.js');
+        Commands::includeScript(['/assets/js/b.js', '/assets/js/a.js', ' /vendor/a.js ']);
+
+        $this->assertSame(['/assets/js/a.js', '/assets/js/b.js', '/vendor/a.js'], Commands::all()['includeScript']);
+    }
+
+    public function test_same_file_name_in_different_directories_is_kept(): void
+    {
+        Commands::includeCss(['/a/app.css', '/b/app.css']);
+
+        $this->assertSame(['/a/app.css', '/b/app.css'], Commands::all()['includeCss']);
+    }
+
+    public function test_include_commands_pass_validation_and_encode_as_lists(): void
+    {
+        Commands::includeScript('/a.js');
+        Commands::includeCss('/a.css');
+        Commands::script('useA()');
+
+        $this->assertSame(Commands::all(), Commands::validateCommands(Commands::all()));
+        $this->assertSame(['/a.js'], Commands::toResponse()->getJson()['includeScript']);
+    }
+
+    public function test_include_rejects_empty_urls(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        Commands::includeScript(['/a.js', '  ']);
+    }
+
+    public function test_validation_rejects_malformed_include_commands(): void
+    {
+        foreach ([[], ['k' => '/a.js'], [''], [5], '/a.js'] as $bad) {
+            try {
+                Commands::validateCommands(['includeScript' => $bad]);
+                $this->fail('accepted ' . json_encode($bad));
+            } catch (\Exception $e) {
+                $this->assertStringContainsString('includescript', $e->getMessage());
+            }
+        }
+    }
 }

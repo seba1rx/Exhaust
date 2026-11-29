@@ -57,6 +57,7 @@ $r->get('/reports', [Reports::class, 'index'])->readOnlySession();              
 **Commands (SPA, static class):**
 - `Commands::html($id, $html)`, `log($type, $text)`, `dialog($type, $options)`, `assignValue()`, `echo()`, `apiResponse()`.
 - `script($js, replace: false)` **accumulates**: several calls run in order.
+- `includeScript($url|[$urls])` and `includeCss(...)`: `engeen.js` loads these files in order, once per page, before running the other commands of the same response.
 - `Commands::all()` / `getCommands()`.
 - `Commands::toResponse(422)` sends the commands with another status.
 - `Commands::reset()` clears the queued commands.
@@ -188,6 +189,7 @@ Rules for interfaces in PHP 8.4: methods are always `public`, and properties onl
 - **`Piston::$globals`** must stay `private array $globals = []`.
 - **Old `engeen.js` copies** in an app's `public/` still work. Copy the new one to get `Engeen.request.onError(status, data)`, which shows a dialog for responses that are not 2xx or not JSON.
 - **jQuery clients:** SPA errors now come with their real 4xx/5xx status, so `.fail()` runs instead of `.done()`.
+- **Known issues (pending):** on login, `seba1rx/sessionadmin` sends the session cookie twice. `dialog` timer callbacks are rejected by `validateCommands()`. Both are listed in CHANGELOG 1.2.0 under Known issues.
 
 ---
 

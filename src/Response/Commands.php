@@ -3,7 +3,6 @@
 namespace Exhaust\Response;
 
 use Exhaust\Exceptions\LogicException;
-use Exhaust\Tools\StringTool;
 use Exhaust\Tools\CastingTool;
 use Exhaust\Tools\MinifyTool;
 
@@ -288,30 +287,61 @@ class Commands
     }
 
     /**
-     * Adds a javascript file to the body of the document
+     * Asks engeen.js to load JavaScript files before running the other commands.
      *
-     * @param string|array $src
-     * @return void
+     * Files load in the order given and each one only once per page, so the
+     * html/script commands of the same response can use them right away.
+     *
+     *   Commands::includeScript('/assets/js/chart.min.js');
+     *   Commands::includeScript(['/assets/js/a.js', '/assets/js/b.js']);
+     *
+     * @param string|array<int, string> $src one URL or a list of URLs
+     * @return void the URLs are queued under the "includeScript" command (duplicates ignored)
+     * @throws \InvalidArgumentException when a URL is empty or not a string
      */
     public static function includeScript(string|array $src): void
     {
-        if(!isset(self::$commands["src"])) self::$commands["src"] = [];
-        $index = StringTool::getStringAfterLast("/", $src);
-        if($index === false) $index = $src;
-        self::$commands["src"][$index] = $src;
+        self::queueAssets("includeScript", $src);
     }
 
     /**
-     * Adds a css file to the head of the document
-     * @param string|array $src
-     * @return void
+     * Asks engeen.js to add stylesheets to the head before running the other commands.
+     *
+     *   Commands::includeCss('/assets/css/chart.css');
+     *
+     * @param string|array<int, string> $css one URL or a list of URLs
+     * @return void the URLs are queued under the "includeCss" command (duplicates ignored)
+     * @throws \InvalidArgumentException when a URL is empty or not a string
      */
     public static function includeCss(string|array $css): void
     {
-        if(!isset(self::$commands["css"])) self::$commands["css"] = [];
-        $index = StringTool::getStringAfterLast("/", $css);
-        if($index === false) $index = $css;
-        self::$commands["css"][$index] = $css;
+        self::queueAssets("includeCss", $css);
+    }
+
+    /**
+     * Appends asset URLs to a command list, keeping order and skipping duplicates.
+     *
+     * Duplicates are detected by the full URL: two files with the same name in
+     * different directories are different assets.
+     *
+     * @param string $command "includeScript" or "includeCss"
+     * @param string|array<int, string> $urls
+     * @return void the command holds a list of unique URLs
+     * @throws \InvalidArgumentException when a URL is empty or not a string
+     */
+    private static function queueAssets(string $command, string|array $urls): void
+    {
+        $list = self::$commands[$command] ?? [];
+        foreach ((array) $urls as $url) {
+            if (!is_string($url) || trim($url) === '') {
+                throw new \InvalidArgumentException("Comando '{$command}' requiere URLs no vacías");
+            }
+            $url = trim($url);
+            if (!in_array($url, $list, true)) {
+                $list[] = $url;
+            }
+        }
+        self::$commands[$command] = $list;
     }
 
     /**
@@ -473,6 +503,14 @@ class Commands
                 $cannot_be_empty = ["assignValue", "script", "console_log", "echo"];
                 if(in_array($commandName, $cannot_be_empty)){
                     if(empty($commandContent)) throw new \Exception("Comando '{$commandName}' no tiene contenido");
+                }
+                if("includescript" == $commandName || "includecss" == $commandName){
+                    if(!is_array($commandContent) || empty($commandContent) || !array_is_list($commandContent))
+                        throw new \Exception("Comando '{$commandName}' debe contener una lista no vacía de URLs");
+                    foreach($commandContent as $url){
+                        if(!is_string($url) || trim($url) === '')
+                            throw new \Exception("Comando '{$commandName}' contiene una URL vacía o que no es texto");
+                    }
                 }
                 if("html" == $commandName){
                     if(!is_array($commandContent)) throw new \Exception("Comando '{$commandName}' no contiene un array y debe contener un array asociativo");

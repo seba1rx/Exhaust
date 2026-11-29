@@ -39,13 +39,19 @@ final class RouteCache
             throw new \UnexpectedValueException("{$routesFile} must return an array (return \$routes->all();)");
         }
 
+        // classes of this package autoloaded while routes.php runs are not route sources;
+        // in an app they live in vendor/, but not when the package runs from its own checkout
+        $packageSrc = dirname(__DIR__) . DIRECTORY_SEPARATOR;
         $files = array_merge([$routesFile], array_diff(get_included_files(), $before));
         $sources = [];
         foreach ($files as $file) {
             $real = realpath($file);
-            if ($real !== false && !str_contains($real, DIRECTORY_SEPARATOR . 'vendor' . DIRECTORY_SEPARATOR)) {
-                $sources[$real] = self::fingerprint($real);
+            if ($real === false
+                || str_contains($real, DIRECTORY_SEPARATOR . 'vendor' . DIRECTORY_SEPARATOR)
+                || str_starts_with($real, $packageSrc)) {
+                continue;
             }
+            $sources[$real] = self::fingerprint($real);
         }
 
         return ['routes' => $routes, 'sources' => $sources];

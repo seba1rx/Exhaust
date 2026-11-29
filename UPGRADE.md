@@ -17,6 +17,7 @@ Checklists for apps that consume `seba1rx/exhaust`. Details of each change are i
 
 - [ ] `Commands::script()` now accumulates. If a controller relied on the last call overwriting the previous ones, pass `replace: true`.
 - [ ] Copy the new `resources/js/engeen.js` to `public/` (it runs the commands of 4xx/5xx answers and calls `Engeen.request.onError()` for network errors and answers without commands). Override `Engeen.request.onError = (status, data) => { ... }` if you want another behaviour.
+- [ ] `Commands::includeScript()` / `includeCss()` work now; they never did before. If the app worked around them by injecting `<script>` tags from `Commands::script()`, it can switch back. `Engeen.executeCommands()` now returns a Promise: code that calls it directly and needs the commands to have run must `await` it.
 - [ ] jQuery (or other) clients of SPA routes: 4xx/5xx answers now run `.fail()` instead of `.done()`. Use `.always()` or `.fail(xhr => run(xhr.responseJSON))`.
 
 ### Statuses (see the table in the README, "HTTP errors and status codes")

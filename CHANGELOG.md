@@ -26,6 +26,7 @@ Built from what a real app (~330 routes, SPA on Engeen, file sessions, Apache + 
 - Errors of SPA requests sent by `engeen.js` (`X-Requested-With: fetch`) answered the HTML 500 page instead of commands, and the screen froze. They now answer commands with the real status; `log.error` has the `{text}` shape `engeen.js` expects.
 - `engeen.js` no longer freezes on non-JSON or command-less error answers, nor on network errors.
 - Successive `Commands::script()` calls overwrote each other.
+- `Commands::includeScript()` and `includeCss()` never worked: they wrote `src`/`css` keys that `validateCommands()` rejected, failed with a list of URLs, deduplicated by file name (dropping `/a/app.js` when `/b/app.js` was added), and `engeen.js` had no handler for them. They now queue lists of unique URLs under `includeScript`/`includeCss`, and `engeen.js` loads them in order before running the other commands of the response (`Engeen.loadAssets()`; `executeCommands()` now returns a Promise).
 - A status set earlier with `http_response_code()` leaked into the SPA answer; `HEAD` received a body.
 - Remote addresses outside `access.allowed_remote_request_addresses` got a 500 (now 403).
 - `request.ignore` entries with slashes (`'/assets'`, `'assets/'`, `'assets/vendor'`) never matched.
@@ -33,6 +34,11 @@ Built from what a real app (~330 routes, SPA on Engeen, file sessions, Apache + 
 - Ambiguity messages showed random names of unnamed routes; they now show method, paths and actions.
 - Stubs (`constants.php`, `templating/*.php`) build paths with `Support\Paths::base()` instead of `DOCUMENT_ROOT` / `rtrim(..., "public")` / `__DIR__`.
 - `Env` docblock: `APP_ENV` is optional, `load()` never defines it, and a missing one counts as production.
+
+### Known issues
+
+- **Duplicated session cookie on login** (`seba1rx/sessionadmin`): `createUserSession()` sends two `Set-Cookie` headers for the session, the one from PHP (with `domain` and `HttpOnly`) and another one from `setSessionTime()` calling `setcookie()` (only `path`). Browsers may keep them as two cookies. It also happens in 1.1. To be fixed in `seba1rx/sessionadmin` (do not call `setcookie()` when the session is already active, or reuse the `session_get_cookie_params()` of PHP) and then raise the constraint in this package.
+- **`dialog` timer callbacks are rejected:** `Commands::validateCommands()` checks an undefined variable for `timer.callback`, so any dialog with a timer callback throws. Also present in 1.1.
 
 ### Changed — check when upgrading
 

@@ -353,12 +353,20 @@ Commands::apiResponse(['users' => $list, 'total' => count($list)]);
 
 ### `includeScript` / `includeCss` — inject assets dynamically
 
-Place these **before** any `html` or `script` command that depends on the file.
+`engeen.js` loads these files **before** running the other commands of the same response, so `html` and `script` can use them right away:
+- scripts load one after the other, in the order given;
+- each file is loaded once per page (also when it is already in the page);
+- a file that fails is logged and the rest keeps running.
+
+Duplicates are detected by the full URL. Both methods accept one URL or a list.
 
 ```php
-Commands::includeScript('/assets/js/chart.min.js');
+Commands::includeCss('/assets/css/chart.css');
+Commands::includeScript(['/assets/js/chart.min.js', '/assets/js/chart-plugins.js']);
 Commands::script('renderChart(' . json_encode($data) . ')');
 ```
+
+The JSON keys are `includeScript` and `includeCss`, each holding a list of URLs. Copy the 1.2 `engeen.js` to `public/`: older copies ignore these commands.
 
 ---
 
