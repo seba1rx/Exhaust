@@ -30,6 +30,9 @@ class Route
     /** Route types accepted by type() and groups */
     public const TYPES = ['spa', 'api', 'raw'];
 
+    /** Session modes accepted by readOnlySession() and the 'session' group attribute */
+    public const SESSION_MODES = ['write', 'readonly'];
+
     /**
      * Hydrated with the routes defined in config/routes.php
      * @var array<string, array<string, array<string, mixed>>>
@@ -170,19 +173,24 @@ class Route
      *  - 'type'       => 'api' | 'raw' | 'spa'
      *  - 'middleware' => [...]               (route middlewares, run before the route's own)
      *  - 'as'         => 'webhooks.'         (prepended to route names)
+     *  - 'session'    => 'readonly' | 'write' | null (see readOnlySession(); null inherits)
      *
      * Groups can be nested; prefixes, names and middlewares accumulate and the
-     * innermost type wins.
+     * innermost type and session mode win.
      *
      * @param array<string, mixed> $attributes
      * @param callable(Route): void $routes defines the routes of the group
      * @return Route
-     * @throws \InvalidArgumentException on an unknown type
+     * @throws \InvalidArgumentException on an unknown type or session mode
      */
     public function group(array $attributes, callable $routes): Route
     {
         if (isset($attributes['type'])) {
             $this->assertType((string) $attributes['type']);
+        }
+        // null means "inherit", like a group without the attribute
+        if (isset($attributes['session'])) {
+            $this->assertSessionMode($attributes['session']);
         }
 
         $this->groupStack[] = $attributes;
@@ -211,9 +219,11 @@ class Route
         $type = 'spa';
         $pipeline = [];
         $prefix = '';
+        $session = null;
         foreach ($this->groupStack as $group) {
             $prefix .= '/' . trim((string) ($group['prefix'] ?? ''), '/');
             $type = $group['type'] ?? $type;
+            $session = $group['session'] ?? $session;
             $pipeline = array_merge($pipeline, (array) ($group['middleware'] ?? []));
         }
 
@@ -224,6 +234,10 @@ class Route
             "type" => $type,
             "pipeline" => $pipeline,
         ];
+        // routes without a session group keep the 1.1 shape, so the key only appears when set
+        if ($session !== null) {
+            $this->routes[$method][$name]["session"] = $session;
+        }
         $this->current = [$method, $name];
 
         return $this;
@@ -350,6 +364,31 @@ class Route
     }
 
     /**
+     * Sets the session mode of the current route.
+     *
+     * A read-only route releases the PHP session lock (session_write_close())
+     * after routing and before its route middlewares and controller run, so
+     * parallel requests of the same user are not serialized. Both can still
+     * read $_SESSION, but what they write is discarded unless it goes through
+     * app()->sessionManager->write(fn () => ...): middlewares that write the
+     * session (rotating CSRF tokens, switching company) need write() or a
+     * route that is not read-only. Login (createUserSession()) and logout
+     * (terminate()) reopen the session by themselves.
+     *
+     * @param bool $readOnly true for 'readonly', false for 'write' (overrides a readonly group)
+     * @return Route
+     */
+    public function readOnlySession(bool $readOnly = true): Route
+    {
+        if ($this->current !== null) {
+            [$method, $name] = $this->current;
+            $this->routes[$method][$name]["session"] = $readOnly ? 'readonly' : 'write';
+        }
+
+        return $this;
+    }
+
+    /**
      * Gets all the routes or the routes of an specific method type
      *
      * @param ?string|null $method
@@ -390,6 +429,21 @@ class Route
     {
         if (!in_array($type, self::TYPES, true)) {
             throw new \InvalidArgumentException("Unknown route type '{$type}', expected one of: " . implode(', ', self::TYPES));
+        }
+    }
+
+    /**
+     * Validates a session mode.
+     *
+     * @param mixed $mode
+     * @return void returns normally when the mode is valid
+     * @throws \InvalidArgumentException on an unknown mode
+     */
+    private function assertSessionMode(mixed $mode): void
+    {
+        if (!in_array($mode, self::SESSION_MODES, true)) {
+            $given = is_string($mode) ? $mode : get_debug_type($mode);
+            throw new \InvalidArgumentException("Unknown session mode '{$given}', expected one of: " . implode(', ', self::SESSION_MODES));
         }
     }
 }

@@ -57,6 +57,7 @@ final class InteractsWithHttpTest extends TestCase
             $r->post('/uber', [UberWebhookController::class, 'receive'])->middleware([new HmacSignature('s3cret', 'X-Uber-Signature')])->name('uber');
             $r->post('/invalid', [UberWebhookController::class, 'invalid'])->name('invalid');
         });
+        $routes->post('/screen/save', [UberWebhookController::class, 'invalid'])->name('screen.save');
         return new Router($routes->all());
     }
 
@@ -85,6 +86,22 @@ final class InteractsWithHttpTest extends TestCase
         $this->http('POST', '/webhooks/uber', ['X-Uber-Signature' => 'x'], '{}')->assertStatus(401);
         $this->json('POST', '/webhooks/invalid')->assertStatus(422)->assertJsonPath('field', 'items');
         $this->json('GET', '/nope')->assertStatus(404);
+    }
+
+    public function test_errors_of_spa_routes_are_json_by_default(): void
+    {
+        $this->http('POST', '/screen/save', ['X-Requested-With' => 'fetch'])
+            ->assertStatus(422)
+            ->assertJson(['error' => 'Bad', 'code' => 422, 'field' => 'items']);
+    }
+
+    public function test_errors_can_be_negotiated_like_production(): void
+    {
+        $this->negotiateErrorFormat = true;
+
+        $this->http('POST', '/screen/save', ['X-Requested-With' => 'fetch'])
+            ->assertStatus(422)
+            ->assertJsonPath('dialog.error.text', 'Bad');
     }
 
     public function test_assertions_fail_on_mismatch(): void

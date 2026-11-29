@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace Exhaust\Request;
 
 use Exhaust\Contracts\RequestBlueprint;
+use Exhaust\Config\Config;
 use Exhaust\Exceptions\HttpException;
+use Exhaust\Logging\Log;
 use League\Uri\Uri;
 use League\Uri\Components\URLSearchParams;
 use Psr\Http\Message\ServerRequestFactoryInterface;
@@ -123,6 +125,18 @@ class Request implements RequestBlueprint
     public array $attributes = [];
 
     /**
+     * request.legacy_null_as_empty_string: cast JSON null to '' like 1.0 did
+     * @var bool
+     */
+    private readonly bool $legacyNullAsEmptyString;
+
+    /**
+     * Whether the 1.0 null cast was already reported for this request
+     * @var bool
+     */
+    private bool $legacyNullReported = false;
+
+    /**
      * Builds the request from explicit values, falling back to the superglobals.
      *
      * @param array|null $server server parameters, defaults to $_SERVER
@@ -140,6 +154,7 @@ class Request implements RequestBlueprint
         $this->headers = self::extractHeaders($this->server);
         $this->processUri();
         $this->setShouldBeIgnored();
+        $this->legacyNullAsEmptyString = (bool) self::appConfig('request.legacy_null_as_empty_string', false);
         $this->setPayload();
         $this->setRemoteAddress();
         $this->setRequestMethod();
@@ -338,6 +353,8 @@ class Request implements RequestBlueprint
      * line items) keep their shape, with only their scalar leaves cast.
      * Objects are returned untouched. Numeric strings with leading zeros
      * (SKUs, phone numbers, external ids) are kept as strings.
+     * null stays null, unless request.legacy_null_as_empty_string brings back
+     * the 1.0 cast to '' (at any depth).
      *
      * @param mixed $value
      * @return mixed the cast scalar, the recursively cast array, or the original object
@@ -346,6 +363,11 @@ class Request implements RequestBlueprint
     {
         if (is_array($value)) {
             return array_map(fn (mixed $item): mixed => $this->castToDetectedType($item), $value);
+        }
+
+        if ($value === null && $this->legacyNullAsEmptyString) {
+            $this->reportLegacyNull();
+            return '';
         }
 
         if (is_object($value) || is_null($value) || is_bool($value) || is_int($value) || is_float($value)) {
@@ -724,20 +746,26 @@ class Request implements RequestBlueprint
 
     /**
      * Evaluates if the current request starts with a path that is marked as
-     * ignorable in conf->request->ignore
+     * ignorable in conf->request->ignore.
+     *
+     * Entries are compared by whole segments with the start of the path:
+     * '/assets', 'assets/' and 'assets' ignore /assets and /assets/x.js but
+     * not /assetsx; 'assets/vendor' ignores /assets/vendor/a.js only.
      *
      * @return void sets $this->shouldBeIgnored
      */
     private function setShouldBeIgnored(): void
     {
-        $path = ltrim((string) $this->uri->path, "/");
+        $path = trim((string) $this->uri->path, "/");
         if ($path === '') {
             return;
         }
 
-        $firstSegment = explode("/", $path)[0];
-        foreach (self::ignoredPaths() as $ignorablePath) {
-            if ($firstSegment === $ignorablePath) {
+        $segments = explode("/", $path);
+        foreach ((array) self::appConfig('request.ignore', []) as $entry) {
+            $prefix = trim((string) $entry, "/");
+            // '' would ignore every path; whole segments only, so 'assets' does not catch '/assetsx'
+            if ($prefix !== '' && array_slice($segments, 0, substr_count($prefix, '/') + 1) === explode('/', $prefix)) {
                 $this->shouldBeIgnored = true;
                 return;
             }
@@ -745,20 +773,38 @@ class Request implements RequestBlueprint
     }
 
     /**
-     * Reads conf->request->ignore, tolerating an app that is not bootstrapped (tests, CLI).
+     * Logs once per request, in debug, that the 1.0 null cast is still on.
      *
-     * @return array<int, string>
+     * @return void a deprecation warning is logged the first time
      */
-    private static function ignoredPaths(): array
+    private function reportLegacyNull(): void
+    {
+        if ($this->legacyNullReported || !self::appConfig('debug.backend', false)) {
+            return;
+        }
+        $this->legacyNullReported = true;
+        Log::warning('Deprecated: request.legacy_null_as_empty_string turned a JSON null into an empty string; read nulls explicitly and turn the flag off before 2.0', [
+            'path' => (string) $this->uri->path,
+        ]);
+    }
+
+    /**
+     * Reads a value of the app config, tolerating an app that is not bootstrapped (tests, CLI).
+     *
+     * @param string $key dot-notation key
+     * @param mixed $default
+     * @return mixed
+     */
+    private static function appConfig(string $key, mixed $default): mixed
     {
         if (!function_exists('app')) {
-            return [];
+            return $default;
         }
 
         try {
-            return (array) (app()->conf->request->ignore ?? []);
+            return Config::get(app()->conf, $key, $default);
         } catch (\Throwable) {
-            return [];
+            return $default;
         }
     }
 

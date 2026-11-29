@@ -97,6 +97,69 @@ final class CommandsTest extends TestCase
         $this->assertArrayHasKey('script', Commands::all());
     }
 
+    public function test_script_accumulates_as_one_string(): void
+    {
+        Commands::script('a()');
+        Commands::script('b()');
+
+        $this->assertSame("a();\nb()", Commands::all()['script']);
+        $this->assertSame(Commands::all(), Commands::validateCommands(Commands::all()));
+    }
+
+    public function test_script_replace_drops_previous_scripts(): void
+    {
+        Commands::script('a()');
+        Commands::script('b()', replace: true);
+
+        $this->assertSame('b()', Commands::all()['script']);
+    }
+
+    public function test_script_ignores_blank_pieces(): void
+    {
+        Commands::script('   ');
+        $this->assertArrayNotHasKey('script', Commands::all());
+
+        Commands::script('a()');
+        Commands::script("\n  ");
+        $this->assertSame('a()', Commands::all()['script']);
+    }
+
+    public function test_script_keeps_iifes_apart(): void
+    {
+        Commands::script('(function(){ one(); })()');
+        Commands::script('(function(){ two(); })()');
+
+        $this->assertStringContainsString("})();\n(function", Commands::all()['script']);
+    }
+
+    // --- reset / toResponse ---
+
+    public function test_reset_drops_every_command(): void
+    {
+        Commands::html('main', '<p>x</p>');
+        Commands::reset();
+
+        $this->assertSame([], Commands::all());
+    }
+
+    public function test_to_response_validates_and_wraps_in_json(): void
+    {
+        Commands::dialog('error', ['title' => 'Check the form']);
+        $response = Commands::toResponse(422);
+
+        $this->assertSame(422, $response->getStatus());
+        $this->assertSame(['dialog' => ['error' => ['title' => 'Check the form']]], $response->getJson());
+        $this->assertSame('application/json; charset=utf-8', $response->getHeader('Content-Type'));
+    }
+
+    public function test_to_response_rejects_invalid_commands(): void
+    {
+        Commands::html('main', '');
+
+        $this->expectException(\Exception::class);
+        Commands::toResponse();
+    }
+
     // --- apiResponse ---
 
     public function test_apiResponse_stores_object(): void

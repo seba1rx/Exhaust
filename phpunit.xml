@@ -8,6 +8,13 @@
             <directory>tests/Exhaust</directory>
         </testsuite>
     </testsuites>
+    <groups>
+        <exclude>
+            <!-- slow or timing-sensitive (php -S, curl): run them with the group option -->
+            <group>performance</group>
+            <group>integration</group>
+        </exclude>
+    </groups>
     <source>
         <include>
             <directory>src</directory>

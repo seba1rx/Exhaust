@@ -7,7 +7,7 @@ namespace Exhaust\Http\Middleware;
 use Exhaust\Cache\Cache;
 use Exhaust\Contracts\CacheBlueprint;
 use Exhaust\Contracts\RouteMiddlewareBlueprint;
-use Exhaust\Exceptions\HttpException;
+use Exhaust\Exceptions\TooManyRequestsHttpException;
 use Exhaust\Request\Request;
 use Exhaust\Response\Response;
 
@@ -40,7 +40,7 @@ class RateLimit implements RouteMiddlewareBlueprint
     /**
      * {@inheritDoc}
      *
-     * @throws HttpException 429 when the limit is exceeded
+     * @throws TooManyRequestsHttpException 429 when the limit is exceeded
      */
     public function handle(Request $request, \Closure $next): mixed
     {
@@ -53,9 +53,7 @@ class RateLimit implements RouteMiddlewareBlueprint
         $remaining = max(0, $this->maxAttempts - $hits);
 
         if ($hits > $this->maxAttempts) {
-            $retryAfter = (string) ($store->ttl($cacheKey) ?? $this->decaySeconds);
-            throw new HttpException(429, 'Too Many Requests', [
-                'Retry-After' => $retryAfter,
+            throw new TooManyRequestsHttpException($store->ttl($cacheKey) ?? $this->decaySeconds, 'Too Many Requests', [
                 'X-RateLimit-Limit' => (string) $this->maxAttempts,
                 'X-RateLimit-Remaining' => '0',
             ]);

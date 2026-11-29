@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Exhaust\Http\Middleware;
 
 use Exhaust\Contracts\RouteMiddlewareBlueprint;
-use Exhaust\Exceptions\HttpException;
+use Exhaust\Exceptions\UnauthorizedHttpException;
 use Exhaust\Request\Request;
 
 /**
@@ -53,7 +53,7 @@ class HmacSignature implements RouteMiddlewareBlueprint
     /**
      * {@inheritDoc}
      *
-     * @throws HttpException 401 when the signature is missing, wrong or expired
+     * @throws UnauthorizedHttpException 401 when the signature is missing, wrong or expired
      */
     public function handle(Request $request, \Closure $next): mixed
     {
@@ -62,25 +62,25 @@ class HmacSignature implements RouteMiddlewareBlueprint
             $received = substr($received, strlen($this->prefix));
         }
         if ($received === '') {
-            throw new HttpException(401, 'Missing signature');
+            throw new UnauthorizedHttpException(null, 'Missing signature');
         }
 
         $secret = $this->secret instanceof \Closure ? ($this->secret)($request) : $this->secret;
         if (!is_string($secret) || $secret === '') {
-            throw new HttpException(401, 'Unknown sender');
+            throw new UnauthorizedHttpException(null, 'Unknown sender');
         }
 
         $message = $request->rawBody();
         if ($this->timestampHeader !== null) {
             $timestamp = (string) $request->header($this->timestampHeader, '');
             if (!ctype_digit($timestamp) || abs(time() - (int) $timestamp) > $this->tolerance) {
-                throw new HttpException(401, 'Signature timestamp missing or expired');
+                throw new UnauthorizedHttpException(null, 'Signature timestamp missing or expired');
             }
             $message = $timestamp . '.' . $message;
         }
 
         if (!hash_equals($this->sign($message, $secret), $received)) {
-            throw new HttpException(401, 'Invalid signature');
+            throw new UnauthorizedHttpException(null, 'Invalid signature');
         }
 
         return $next($request);

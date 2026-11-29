@@ -1,5 +1,64 @@
 # Changelog
 
+## 1.2.0 (2026-11-28)
+
+Built from what a real app (~330 routes, SPA on Engeen, file sessions, Apache + PHP 8.4 + opcache) reported after moving to 1.1. See [UPGRADE.md](UPGRADE.md) for the checklist.
+
+### Added
+
+- **Router index**: routes are indexed by method and segment count and sorted by literal count, so `match()` only looks at the routes that could match. Building the router with 330 routes went from ~7.7 ms to ~1.0 ms with the ambiguity check and ~0.5 ms without it (PHP 8.4, no Xdebug).
+- `new Router($routes, checkAmbiguity: false)`, `Router::ambiguities()`, `assertUnambiguous()`, `setNotFoundController(?string)`, and `AmbiguityDetector` / `AmbiguousRoutesException` (with `pairs()`).
+- **Console**: `route:check` (exit 1 on ambiguous pairs, for CI), `route:cache` and `route:clear` (`Routing\RouteCache`, invalidated by the mtime of `routes.php` and the files it includes). `route:list` shows ambiguous routes and the session mode. `Kernel::disable(...$patterns)` and `'disable' => []` in `config/console.php`.
+- **Read-only session routes**: `->readOnlySession()`, group attribute `'session' => 'readonly'|'write'`, config `session.default_mode`. `ExhaustSessionAdmin` implements the new `Contracts\ReleasableSessionBlueprint` (`release()`, `reopen()`, `write(fn)`, `isReleased()`, `modifiedWhileReleased()`); `SessionReopenException`. `/health` and `/ready` are read-only.
+- **Commands**: `script($js, replace: false)` accumulates, `Commands::reset()`, `Commands::toResponse(int $status = 200)`.
+- **HTTP error layer**: `Exceptions\ErrorResponder` (`respond()`, `forStatus()`, `withoutRequest()`, `use()`, `reportUsing()`, `reset()`), `Http\ContentNegotiator` + `Http\ResponseFormat`, `Exceptions\HttpError`, `Exceptions\ErrorOptions`, `Contracts\ErrorRendererBlueprint` and the Json/Text/Commands/Html renderers in `Exceptions\Renderers\`.
+- **HTTP exceptions**: `BadRequest`, `Unauthorized`, `Forbidden`, `NotFound`, `MethodNotAllowed`, `Conflict`, `UnprocessableEntity`, `TooManyRequests`, `ServiceUnavailable` (`…HttpException`, all extend `HttpException`). `HttpException::reason()` knows 406, 408, 410, 412 and 501.
+- **Curtains** per status: `resources/html_curtains/{status}.html`, `4xx.html`, `5xx.html`, then `500.html`.
+- `App::handle(): Response`, `App::maintenanceResponse()` / `constructionResponse()`; `enMantencion()` / `enConstruccion()` accept `?int $retryAfter` (config `maintenance.retry_after`).
+- `Response::send(bool $withBody = true)`; `Response::json()` and `Response::error()` accept extra `json_encode` flags (`int $flags = 0`).
+- `Http\Pipeline::aliases()` (read-only list of middleware aliases) and `Pipeline::resetAliases()` (back to the built-in aliases, for tests).
+- `InteractsWithHttp::$negotiateErrorFormat` (default `false`: JSON errors as in 1.1; `true`: negotiated like production).
+- **engeen.js**: `Engeen.request.onError(status, data)` (overridable; titles `Error {status}`, `Unexpected response` for a 2xx that is not JSON, `Network error`) and `Engeen.hasCommands(obj)`.
+- Config keys: `routing.check_ambiguity`, `routing.not_found_controller`, `session.default_mode`, `request.legacy_null_as_empty_string`, `exception.dialog.title/text`, `maintenance.retry_after`.
+
+### Fixed
+
+- Errors of SPA requests sent by `engeen.js` (`X-Requested-With: fetch`) answered the HTML 500 page instead of commands, and the screen froze. They now answer commands with the real status; `log.error` has the `{text}` shape `engeen.js` expects.
+- `engeen.js` no longer freezes on non-JSON or command-less error answers, nor on network errors.
+- Successive `Commands::script()` calls overwrote each other.
+- A status set earlier with `http_response_code()` leaked into the SPA answer; `HEAD` received a body.
+- Remote addresses outside `access.allowed_remote_request_addresses` got a 500 (now 403).
+- `request.ignore` entries with slashes (`'/assets'`, `'assets/'`, `'assets/vendor'`) never matched.
+- `LogicException::__invoke()` passed `JSON_PARTIAL_OUTPUT_ON_ERROR` as the depth of `json_encode()`.
+- Ambiguity messages showed random names of unnamed routes; they now show method, paths and actions.
+- Stubs (`constants.php`, `templating/*.php`) build paths with `Support\Paths::base()` instead of `DOCUMENT_ROOT` / `rtrim(..., "public")` / `__DIR__`.
+- `Env` docblock: `APP_ENV` is optional, `load()` never defines it, and a missing one counts as production.
+
+### Changed — check when upgrading
+
+1. **Ambiguity check only in debug.** `App::init()` checks routes only with `debug.backend` (or `routing.check_ambiguity => true`), and never on a fresh route cache. Run `php bin/engeen route:check` in CI. `new Router()` still throws by default, now `AmbiguousRoutesException` (catchable as `\Exception`).
+2. **Relaxed ambiguity rule.** Routes are ambiguous only when they also have the same number of literals: `/users/me` + `/users/{id}` are accepted (the literal one wins). Everything accepted before is still accepted.
+3. **`Commands::script()` accumulates** (joined with `;\n`). Pass `replace: true` for the old behaviour.
+4. **Statuses**:
+   - the app NotFound controller answers **404** (was 200);
+   - paths in `request.ignore` that reach PHP answer **404** (was an empty 200);
+   - a remote address not allowed answers **403** `Forbidden` (was 500); the address is no longer in the message: it goes to `Log::warning('Remote address not allowed')` (and to `remote_address` with debug);
+   - maintenance / construction answer **503 + Retry-After** (was 200; async clients now get the error in their format instead of `{"echo": html}`);
+   - errors of SPA requests from `fetch` answer **commands with the real status** (was the HTML 500 page);
+   - `HEAD` answers without body;
+   - unknown paths and errors from clients without `Accept: text/html` (curl) answer plain text.
+5. **jQuery clients**: with 4xx/5xx statuses `.fail()` runs instead of `.done()`. Use `.always()`, `.fail(xhr => run(xhr.responseJSON))`, or return `Response::json(Commands::all(), 200)` from the NotFound controller. `engeen.js` is not affected (copy the new one to `public/`).
+6. **Errors handled by `App::run()` no longer reach the app's `set_exception_handler`.** Report them with `ErrorResponder::reportUsing(fn (\Throwable $e, Request $r) => ...)`.
+7. **Error bodies of SPA requests**: `log.error` is `{text}` and `log.debug` is `{text: class, details: {message, class, file, line}}`. `request.ignore` entries are normalized and matched by whole leading segments.
+8. `LogicException::__invoke()` and the global function `globalExceptionHandlerLogTrace()` are deprecated (removed in 2.0).
+9. **Invalid UTF-8** in commands or error bodies (e.g. an exception message from a latin1 database) is replaced with U+FFFD and the answer is shown; before, the SPA answer was an empty 200. `Response::json()` of api controllers is unchanged (it still fails).
+10. **`route:cache` skips `routes.php`.** While the cache is fresh, `routes.php` does not run, so its side effects (`Pipeline::alias()`, constants...) are lost. Register them in `bootstrap.php`; `route:cache` warns when `routes.php` registers aliases.
+11. **Read-only routes release the session before the route middlewares.** Middlewares that write the session (rotating CSRF tokens, switching company) must use `app()->sessionManager->write()`, or the route must stay `write`.
+12. **Config stub**: `exception.show_detail` is now `false` (true only in development: it shows internal messages in the SPA dialog and in the curtains).
+13. **`InteractsWithHttp`** keeps the 1.1 error format (JSON, text for raw routes) by default; set `$negotiateErrorFormat = true` to test the production formats.
+14. Async SPA answers keep a JSON object root (`{}` for no commands, as in 1.1). Curtains keep the 1.1 variables (`$t`, `$conf`, `$request`, `$debug`) and `500.html` still answers any status when there is no `{status}.html` / `4xx.html`.
+15. `Router::addRouteIfMissing()` with the name of an existing route replaces it (as overwriting the route array did in 1.1); an existing path still returns `false`.
+16. The route cache format is version 2 (`sources` keep mtime and size); a cache written by a 1.2 pre-release is ignored.
 ## 1.1.0 (2026-11-28)
 
 Built from the problems found while building Vesubio Delivery (server-to-server integration with Uber Eats, PedidosYa and Rappi).
@@ -45,6 +104,12 @@ Built from the problems found while building Vesubio Delivery (server-to-server 
   - Numeric strings with leading zeros (`"007"`), and integers too big for PHP, stay strings.
   - `"42"` is now `int 42` (it was `float 42.0`).
   - JSON `null` stays `null` and booleans stay booleans (they were cast to `""` and `"1"`).
+    Code that relied on `""` must read nulls explicitly; 1.2 adds a temporary flag:
+    ```php
+    // 1.0: {"note": null} → ''   ·   1.1+: null
+    $note = (string) ($payload['note'] ?? '');
+    // temporary: 'request' => ['legacy_null_as_empty_string' => true]
+    ```
   - Nested arrays keep their structure (v1.0.5).
 - **Unknown paths**: a POST or a JSON client on an unknown path gets a 404 response instead of the main template. A known path with the wrong method gets a 405. XHR requests still go to `App\Controllers\NotFound`, which is now optional.
 - **`Router::direct()`** may return a `Response`. `App::run()` sends it.

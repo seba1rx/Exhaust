@@ -18,8 +18,12 @@ use Illuminate\Support\Env as IlluminateEnv;
  * - A missing .env is fine when the variables come from the environment.
  * - A missing/empty required variable stops the app with a message listing
  *   all of them, instead of starting half-configured.
- * - APP_ENV must be one of Env::ENVIRONMENTS. It is not defaulted to
- *   production silently: list it in $required to make it mandatory.
+ * - Required variables are opt-in: nothing is required unless listed.
+ * - APP_ENV is optional. load() never defines it, so env('APP_ENV') is
+ *   null when it is not set, while environment() and isProduction() treat
+ *   a missing APP_ENV as 'production'. List it in $required to make it
+ *   mandatory. When it is set, it must be one of Env::ENVIRONMENTS
+ *   (an invalid value always fails).
  *
  * Values are read with env('KEY', $default) (the illuminate/support helper).
  */
@@ -35,7 +39,7 @@ final class Env
      * @param array<int, string> $required variables that must exist and not be empty
      * @param string $file file name inside $dir
      * @return void the variables are available through env(), getenv(), $_ENV and $_SERVER
-     * @throws MissingEnvironmentException when a required variable is missing or invalid
+     * @throws MissingEnvironmentException when a required variable is missing, or APP_ENV is set to an unknown value
      */
     public static function load(string $dir, array $required = [], string $file = '.env'): void
     {

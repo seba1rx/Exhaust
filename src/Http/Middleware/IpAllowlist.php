@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Exhaust\Http\Middleware;
 
 use Exhaust\Contracts\RouteMiddlewareBlueprint;
-use Exhaust\Exceptions\HttpException;
+use Exhaust\Exceptions\ForbiddenHttpException;
 use Exhaust\Request\Request;
 
 /**
@@ -41,7 +41,7 @@ class IpAllowlist implements RouteMiddlewareBlueprint
     /**
      * {@inheritDoc}
      *
-     * @throws HttpException 403 when the client IP is not allowed
+     * @throws ForbiddenHttpException 403 when the client IP is not allowed
      */
     public function handle(Request $request, \Closure $next): mixed
     {
@@ -51,7 +51,7 @@ class IpAllowlist implements RouteMiddlewareBlueprint
                 return $next($request);
             }
         }
-        throw new HttpException(403, 'Forbidden');
+        throw new ForbiddenHttpException();
     }
 
     /**

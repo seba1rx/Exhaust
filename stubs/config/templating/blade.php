@@ -16,12 +16,10 @@ use Illuminate\View\FileViewFinder;
  * Returns a configured Illuminate\View\Factory instance pointing to both the
  * app and framework template directories, using the shared compilation cache.
  */
-if (empty($_SERVER['DOCUMENT_ROOT'])) {
-    $base_path = realpath(__DIR__ . '/../../');
-} else {
-    $base_path = rtrim($_SERVER['DOCUMENT_ROOT'], 'public');
-    $base_path = rtrim($base_path, '/');
-}
+// Base path of the app from Exhaust\Support\Paths (APP_ROOT, else the parent of
+// the web root, else the current directory). Define APP_ROOT in public/index.php
+// and in bin/engeen so the web server and the CLI resolve the same directory.
+$base_path = \Exhaust\Support\Paths::base();
 
 $tpl_engine_conf = app()->conf->template_engine->configuration;
 

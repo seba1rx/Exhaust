@@ -1,114 +1,193 @@
 # Exhaust
 
-> Minimalist SPA-oriented PHP framework. The primary interaction model is a typed **commands pattern**: PHP controllers queue typed commands (html injection, dialogs, toasts, scripts) that the frontend engine `engeen.js` interprets and executes client-side.
+> Core of the Engeen PHP framework (Composer package `seba1rx/exhaust`). Two ways to answer a request: the SPA **commands pattern** (controllers queue commands such as html, dialog, script or log that `engeen.js` runs in the browser) and **api/raw routes** that return a `Response` object (webhooks, server-to-server clients). It also ships queues, a console, migrations, a scheduler, an HTTP client with OAuth2, multitenancy, encryption, JSON logging and testing helpers.
 
-PHP >= 8.4 · Namespace `Exhaust\` · PSR-4 from `src/` · Composer package `sebastian/exhaust`
+PHP >= 8.4 · Namespace `Exhaust\` · PSR-4 from `src/` · Version 1.2.0 · This is a library: the consuming app has `bootstrap.php`, `config/`, `public/index.php`, `bin/engeen` and `App\` code.
+
+Docs in the repo: `README.md` (usage), `CHANGELOG.md` (what changed in each version), `UPGRADE.md` (upgrade checklists), `stubs/` (files the app copies).
 
 ---
 
-## Core concepts
+## Request lifecycle
 
-**SPA mode** — the primary path:
-Controllers accumulate commands via static methods on `Commands`, then return `Commands::all()`. The JSON is consumed by `engeen.js` in the browser.
+1. The app's bootstrap: `Exhaust\Config\Env::load()` (optional), then `app()->loadConfiguration($conf)`, Eloquent, `app()->init()`, and the session (`ExhaustSessionAdmin::activateSession()`).
+2. `App::init()` loads the routes, from `storage/cache/routes.php` when `route:cache` is valid or from `config/routes.php` otherwise. It builds the `Router`, adds `/health` and `/ready`, and loads the template engine (skipped in headless mode).
+3. `App::run()` = `App::handle()->send()`, in this order:
+   1. A path listed in `request.ignore` gets a 404.
+   2. The route is matched.
+   3. The remote address is checked: 403 if not allowed.
+   4. A readonly route releases the session lock.
+   5. The request is dispatched:
+      - `api`/`raw` routes and headless apps: always the controller, then a `Response`.
+      - SPA async requests: the controller's Commands array is sent as JSON, with root `{}`.
+      - SPA navigation: the main template is rendered as HTML.
+   6. Any `Throwable` goes to `Exceptions\ErrorResponder`.
+4. `HEAD` gets the same status and headers as `GET`, without a body.
 
-**API mode** — plain JSON, no engeen.js:
-`Commands::apiResponse(['key' => $val])` sends a plain object. Cannot be combined with other commands.
+Controllers receive the path params in declaration order, then the payload array: `show(string $id, array $payload)`.
 
-**`app()`** — global singleton accessor returning `Exhaust\App`:
-- `app()->conf` — stdClass config (from consumer's `config/config.php`)
-- `app()->request` — `Exhaust\Request\Request` instance
-- `app()->payload` — alias of `app()->request->payload`
-- `app()->dbLink` — DatabaseHandler
-- `app()->templateEngine` — active TemplateBlueprint facade
-- `app()->render('template.twig', ['k' => $v])` — render shortcut
+---
 
-**`Commands`** is a **static** class — not instantiated, accumulates state within a request cycle. Always reset between test cases.
+## Core API
+
+**`app()`**: the singleton `Exhaust\App`. It is defined by the consuming app's bootstrap, not by this package.
+- `app()->conf`: config as a `stdClass`.
+- `app()->request`, `app()->payload`, `app()->router`, `app()->sessionManager`, `app()->dbLink`.
+- `app()->render($tpl, $ctx)` renders a template.
+- `app()->handle(): Response` runs the request and returns the response without sending it (useful in tests).
+- `maintenanceResponse()` / `constructionResponse()` return a 503 with `Retry-After`.
+
+**`config('a.b', $default)`**: dot notation over `app()->conf`. **`env('KEY')`**: comes from illuminate/support and works because `vlucas/phpdotenv` is a dependency. Do not define your own `env()`.
+
+**Routes** (`config/routes.php` returns `(new Exhaust\Routing\Route())->...->all()`):
+```php
+$r->get('/users/{id}', [UserController::class, 'show'])->name('users.show');        // spa (default)
+$r->group(['prefix' => 'webhooks', 'type' => 'api', 'middleware' => ['throttle:120,60'], 'session' => 'readonly'], function (Route $r) {
+    $r->post('/uber', [UberWebhook::class, 'receive'])->middleware([new HmacSignature($secret, 'X-Uber-Signature')]);
+});
+$r->get('/reports', [Reports::class, 'index'])->readOnlySession();                  // releases the session lock
+```
+- **Methods:** `get`, `post`, `put`, `patch` and `delete`; the old `register*Route` names still work.
+- **Route types:** `->api()` (JSON errors), `->raw()` (text errors) and `->type()`.
+- **Middlewares:** `->middleware()` runs route middlewares through `Http\Pipeline`. `->middlewares()` is the legacy form, run by the app's base Controller.
+- **Matching** is deterministic: the route with the most literal segments wins (`/users/me` beats `/users/{id}`). On a tie, the first declared route wins.
+- **Ambiguous routes:** two routes are ambiguous if they are compatible at every position and have the same number of literal segments. `new Router($routes)` throws `AmbiguousRoutesException` when it finds such a pair. `App::init()` only runs that check with `routing.check_ambiguity` or `debug.backend`; in CI, run `bin/engeen route:check`.
+- **`route:cache`:** refuses closures and middleware instances in a route's pipeline. The cache is invalidated by the mtime and size of `routes.php` and the files it includes. Side effects in `routes.php`, such as `Pipeline::alias()`, do not run when the cache is used, so they belong in the bootstrap.
+
+**Commands (SPA, static class):**
+- `Commands::html($id, $html)`, `log($type, $text)`, `dialog($type, $options)`, `assignValue()`, `echo()`, `apiResponse()`.
+- `script($js, replace: false)` **accumulates**: several calls run in order.
+- `Commands::all()` / `getCommands()`.
+- `Commands::toResponse(422)` sends the commands with another status.
+- `Commands::reset()` clears the queued commands.
+
+**Response:**
+- Builders: `Response::json($data, $status, $headers, $flags)`, `text()`, `html()`, `noContent()`, `redirect()`, `error($status, $msg, $details, $requestId)`.
+- Fluent setters: `->status()` and `->header()`.
+- `->send(bool $withBody = true)` writes the response.
+- What a controller may return: a `Response`, an array (JSON), a string (text) or `null` (204).
+
+**Request:**
+- Body and headers: `rawBody()` (the exact bytes received, for HMAC checks), `json()` (throws a 400 `HttpException`), `header()`, `headers()` and `bearerToken()`.
+- Client hints: `wantsJson()`, `isAsync()` (true for `X-Requested-With` set to `xmlhttprequest` or `fetch`), `isNavigation()`.
+- Route data: `id()` (the request id), `routeParam()`, `route`, `attributes`.
+- `Request::create($method, $uri, $headers, $body)` builds a request without superglobals.
+- **Payload casting:** `"42"` becomes int, `"1.5"` becomes float, `"TRUE"`/`"FALSE"` become bool. `"007"` and very large numbers stay strings. JSON `null` stays `null`; the opt-in flag `request.legacy_null_as_empty_string` turns it into `""`. Nested arrays are kept.
+
+---
+
+## HTTP errors and status codes
+
+Never build an error response by hand: throw an `HttpException` (`$status`, `$message`, `$headers`, `$details`) or one of its subclasses:
+- `BadRequestHttpException` (400)
+- `UnauthorizedHttpException` (401)
+- `ForbiddenHttpException` (403)
+- `NotFoundHttpException` (404)
+- `MethodNotAllowedHttpException` (405)
+- `ConflictHttpException` (409)
+- `UnprocessableEntityHttpException` (422)
+- `TooManyRequestsHttpException` (429)
+- `ServiceUnavailableHttpException` (503)
+
+`Exceptions\ErrorResponder` (static) is the single place errors go through. It asks `Http\ContentNegotiator::for($request)` for a `ResponseFormat`:
+- `raw` route without a JSON `Accept` → `Text`
+- `api` route, or a headless app → `Json` (`{error, code, request_id}`)
+- async SPA client → `Commands`: a `log` and a `dialog` that `engeen.js` runs, plus `error` and `code`, sent with the real status
+- `Accept` includes json → `Json`
+- `Accept` includes text/html → `Html` (a curtain page)
+- anything else → `Text`
+
+Curtain pages are looked up in `resources/html_curtains/` in this order: `{status}.html`, then `4xx.html`/`5xx.html`, then `500.html`. Inside a curtain these variables are available: `$t`, `$conf` (may be `null`), `$request`, `$debug`, `$status`, `$message` and `$requestId`.
+
+The internal message of an unexpected exception is shown only with `debug.backend` (any format), or with `exception.show_detail` (Commands and Html formats).
+
+Other `ErrorResponder` methods:
+- `respond()`: reports every status of 500 or more.
+- `forStatus()`: never reports.
+- `reportUsing(fn ($e, $request) => ...)`: plugs in Sentry or another reporter.
+- `use(ResponseFormat, ErrorRendererBlueprint)`: replaces the renderer of one format.
+- `reset()`: restores the defaults (use it in tests).
+
+Status reference:
+- **404**: a path that does not exist (except a GET navigation, which renders the SPA template with 200), a path from `request.ignore` that reached PHP, and an async request handled by the app's `NotFound` controller.
+- **405** + `Allow`: the path exists with another method.
+- **403**: the remote address is not allowed.
+- **503** + `Retry-After`: maintenance or construction mode.
+- **500**: an unexpected `Throwable`.
+
+The app's NotFound controller is configurable with `Router::setNotFoundController()` or `routing.not_found_controller`; if it returns a `Response`, that response is sent as is.
+
+---
+
+## Session
+
+`ExhaustSessionAdmin` implements `ReleasableSessionBlueprint`:
+- `release()` calls `session_write_close()` after the session timestamps are written.
+- `reopen()` throws `SessionReopenException` if output was already sent.
+- `write(fn () => ...)` reopens the session, runs the callback and releases it again.
+- `isReleased()` and `modifiedWhileReleased()`.
+
+On readonly routes the lock is released **before the route middlewares and the controller**, so parallel requests are no longer serialized. Writes to `$_SESSION` made after the release are lost (logged when debug is on); use `write()`. `createUserSession()` and `terminate()` reopen the session by themselves. The default mode is `session.default_mode = 'write'`. Recommended: `session.use_strict_mode=1`.
+
+---
+
+## Server-to-server, queues and tooling
+
+- **Route middlewares** (`RouteMiddlewareBlueprint::handle(Request, Closure $next): mixed`): `ApiToken` (`token`), `HmacSignature` (`hmac`, secret resolved per request), `RateLimit` (`throttle:60,60`), `IpAllowlist` (`ip:10.0.0.0/8`), `Idempotent` (`idempotent:Idempotency-Key`), `Tenancy\ResolveTenant`. Register more aliases with `Pipeline::alias()`; `Pipeline::resetAliases()` restores the defaults.
+- **Queues:**
+  - Jobs extend `Queue\Job` (`$tries`, `$timeout`, `$queue`, `backoff()`, `uniqueKey()`, `failed()`) and are pushed with `Queue::push()`.
+  - Drivers: `DatabaseQueue` (`FOR UPDATE SKIP LOCKED`) and `MemoryQueue`. In tests, `Queue::fake()` and `Queue::pushed()`.
+  - `Worker` handles SIGTERM, per-job timeouts and the failed-jobs table.
+  - `Idempotency::once()` and the cache or database stores deduplicate work.
+- **Console** (`bin/engeen`, `Console\Kernel::fromConfig('config/console.php')`):
+  - `queue:work|failed|retry|forget|flush|table`
+  - `schedule:run|list|work`
+  - `migrate`, `migrate:status`, `migrate:rollback`, `make:migration`, `db:seed`
+  - `route:list|check|cache|clear`
+  - `make:controller|model|job|command|middleware`
+  - `config:cache|clear`, `tenancy:audit`
+
+  Turn off built-in commands with `Kernel::disable('migrate*', ...)` or `'disable' => [...]` in `config/console.php`. A command registered with the same name replaces the built-in one.
+- **Migrations:** extend `DB\Migrations\Migration` and use `$this->schema()`. They run on Illuminate's Migrator.
+- **Scheduler:** `Scheduling\Schedule`, with cron expressions, `everyMinutes()`, `dailyAt()`, `timezone()`, `when()` and `withoutOverlapping()`.
+- **HTTP client:** `Http\Client\Http::client()->baseUrl()->withOAuth(new ClientCredentials(...))->retry(3, 500)`. It honors `Retry-After` and redacts secrets in its logs. In tests, `Http::fake()`. Platform adapters can be registered in a `Support\DriverManager`.
+- **Multitenancy:** `Tenancy\Tenant::set()`/`id()`/`run()`. The `BelongsToTenant` trait scopes queries and **throws when no tenant is set**; use `Model::allTenants()` to query across tenants on purpose.
+- **Security:** `Security\Crypt` (AES-256-GCM; `APP_KEY=kid:base64:...`, older keys in `APP_KEYS_OLD`). Eloquent casts `Casts\Encrypted` and `EncryptedArray`, the `HidesEncryptedAttributes` trait, and `Redactor` to mask secrets.
+- **Config and logs:** `Config\Env::load($dir, required: [...])` has opt-in required variables; without `APP_ENV`, `Env::environment()` returns `production`. `Config::load()` and `Config::cache()`. Logging: `Logging\Log::channel()` (`JsonLogger`, one JSON line per entry), `LogContext` (adds `request_id` and the tenant), `AuditLog`.
+- **Health:** `/health` and `/ready` are added unless the app defines those paths. Add readiness checks with `Health::check('name', fn () => true|string)`.
+- **Testing:** the `Testing\InteractsWithHttp` trait gives `http()`, `json()`, `signed()` and `assertTenantScoped()`. Errors use the JSON format of 1.1 unless `$negotiateErrorFormat = true`. Also `TestResponse` and `InteractsWithDatabase::migrateFresh()`.
+- **Paths:** use `Support\Paths::base()`, `config()` and `storage()`. The app root comes from `APP_ROOT`, then the parent of `DOCUMENT_ROOT`, then the current directory. Never reach app files with `__DIR__`, because this package lives in `vendor/`.
 
 ---
 
 ## Contracts (Exhaust\Contracts\)
 
-| Interface | Implemented by | Notes |
-|---|---|---|
-| `UrlBlueprint` | `Request` | URI parsing methods |
-| `RequestBlueprint` | `Request` | extends `UrlBlueprint` |
-| `ResponseBlueprint` | consumer class | not in this package — `Commands` is static |
-| `MiddlewareBlueprint` | consumer middlewares | extends PSR-15 `MiddlewareInterface` |
-| `TemplateBlueprint` | `TwigFacade`, `PistonFacade`, `SmartyFacade`, `BladeFacade`, `PlatesFacade` | all facades implement this |
-| `MailerBlueprint` | (none active) | `MailerWrapper` intentionally does not implement it — API divergence |
-| `PdfBlueprint` | (none active) | reserved |
+| Interface | Implemented by |
+|---|---|
+| `UrlBlueprint`, `RequestBlueprint` | `Request` |
+| `RouteMiddlewareBlueprint` | `Http/Middleware/*`, app middlewares |
+| `MiddlewareBlueprint` | PSR-15 middlewares of the app (pair it with `Request::toPsr7()`) |
+| `ReleasableSessionBlueprint` | `ExhaustSessionAdmin` |
+| `ErrorRendererBlueprint` | `Exceptions/Renderers/{Json,Text,Commands,Html}ErrorRenderer` |
+| `TemplateBlueprint` | `TwigFacade`, `PistonFacade`, `SmartyFacade`, `BladeFacade`, `PlatesFacade` |
+| `CacheBlueprint` | `FileCache`, `ArrayCache` |
+| `QueueBlueprint` | `DatabaseQueue`, `MemoryQueue` |
+| `IdempotencyBlueprint` | `CacheIdempotencyStore`, `DatabaseIdempotencyStore` |
+| `ResponseBlueprint` | implemented by the app's own response class, not by `Commands`, which is static |
+| `MailerBlueprint` | none: `MailerWrapper` intentionally diverges |
+| `PdfBlueprint` | reserved |
 
-### Why `Commands` does not implement `ResponseBlueprint`
-`Commands` uses static methods and properties. `ResponseBlueprint` defines instance methods. They are architecturally incompatible. `ResponseBlueprint` is the contract for a consumer-side instantiable wrapper class.
-
-### Why `MailerWrapper` does not implement `MailerBlueprint`
-Property names, method names, and parameter signatures diverge completely. Do not add `implements MailerBlueprint` until both APIs are aligned.
-
-### Middleware dispatch — dual pattern
-Middlewares can be PSR-15 (`MiddlewareBlueprint`) or legacy invokables (`__invoke()`). The consumer's `Controller` base must detect which:
-
-```php
-if ($middleware instanceof MiddlewareBlueprint) {
-    $psr7 = app()->request->toPsr7($factory);
-    $response = $middleware->process($psr7, $handler);
-} else {
-    ($middleware)();
-}
-```
-
----
-
-## PHP 8.4 interface rules
-
-```php
-// Methods must always be public — protected is a fatal error in interfaces
-interface MiBlueprint {
-    public function method(): string;   // ✅
-    protected function method(): string; // ❌ fatal
-}
-
-// Properties only with { get; } or { get; set; } — no default values
-interface MiBlueprint {
-    public string $name { get; }         // ✅
-    public string $name = 'default';     // ❌ invalid
-}
-```
-
----
-
-## RequestType enum
-
-```php
-RequestType::Navigation  // browser navigation
-RequestType::XHR         // XMLHttpRequest
-RequestType::Fetch        // fetch() with X-Requested-With: fetch header
-
-app()->request->isAsync();       // true for XHR or Fetch
-app()->request->isNavigation();  // true for Navigation
-```
-
----
-
-## PSR integration
-
-| PSR | Package | Usage |
-|---|---|---|
-| PSR-3  | `psr/log` | `Logger` |
-| PSR-7  | `psr/http-message` | adapter via `Request::toPsr7($factory)` — not a native implementation |
-| PSR-15 | `psr/http-server-middleware` | `MiddlewareBlueprint extends MiddlewareInterface` |
-| PSR-17 | `psr/http-factory` | parameter of `toPsr7(ServerRequestFactoryInterface $factory)` |
-
-`Request` is **mutable by design** — PSR-7 `withX()` immutability would break the existing flow. Interoperability is via the `toPsr7()` adapter.
+Rules for interfaces in PHP 8.4: methods are always `public`, and properties only use `{ get; }` or `{ get; set; }`, with no default values.
 
 ---
 
 ## Known gotchas
 
-- **`castToDetectedType()` and boolean strings**: `"FALSE"` casts to `true` in PHP (`(bool)"FALSE" === true`). Known bug, not corrected.
-- **`Request::setShouldBeIgnored()` requires App initialized**: calls `app()->conf->request->ignore`. Will fail if `App` is not yet initialized — mock or avoid in unit tests.
-- **`Piston::$globals` must be `array`**: declared as `private array $globals = []`. Do not change to untyped — causes warning in `foreach` if `addGlobal()` was never called.
-- **`Commands` accumulates state between tests**: static properties survive test boundaries. Call `Commands::reset()` or equivalent at the start of each test that touches `Commands`.
-- **`Router` hard-depends on consumer class**: does `use App\Controllers\NotFound` and instantiates it for 404s. `App\Controllers\NotFound` must exist in the consuming app — this package does not provide it.
+- **Static state** must be restored in `tearDown()` of tests: `Commands::reset()`, `ErrorResponder::reset()`, `Pipeline::resetAliases()`, `Queue::use(null)`, `Http::useTransport(null)`, `Cache::use(null)`, `Idempotency::use(null)`, `Tenant::clear()`, `LogContext::clear()`, `Paths::setBase(null)`, `Health::reset()`, `Crypt::reset()`.
+- **Without `declare(strict_types=1)` on purpose:** `Routing/Router.php` and `Http/Pipeline.php`, so that a path param `"5"` can reach an `int` parameter. `App.php` and `Commands.php` do not have it either (pending).
+- **`Piston::$globals`** must stay `private array $globals = []`.
+- **Old `engeen.js` copies** in an app's `public/` still work. Copy the new one to get `Engeen.request.onError(status, data)`, which shows a dialog for responses that are not 2xx or not JSON.
+- **jQuery clients:** SPA errors now come with their real 4xx/5xx status, so `.fail()` runs instead of `.done()`.
 
 ---
 
@@ -116,25 +195,36 @@ app()->request->isNavigation();  // true for Navigation
 
 ```
 src/
-├── App.php                       ← singleton (accessed via app())
-├── bootstrap.php                 ← framework entry point, loaded by consumer
-├── globalScopeFunctions.php      ← global helper: clog()
-├── Handler.php                   ← static request/response lifecycle handler
-├── Contracts/                    ← interfaces
-├── Controllers/Manager.php       ← internal controller for framework docs landing
-├── DB/                           ← DatabaseHandler + Pool (PDO + Eloquent)
-├── Exceptions/
-│   ├── LogicException.php
-│   └── handler.php               ← global Throwable handler function
-├── Facades/Templating/           ← per-engine wrappers (Twig, Piston, Smarty, Blade, Plates)
-├── Logging/                      ← Logger (PSR-3), CliLog, EngineLogger, QueryLogger, TxtLog
-├── Mailer/MailerWrapper.php      ← PHPMailer wrapper
-├── Patterns/Singleton.php        ← Singleton trait used by App
-├── Request/                      ← Request.php + RequestType.php enum
-├── Response/Commands.php         ← static commands accumulator
-├── Routing/                      ← Router.php + Route.php
-├── Session/                      ← ExhaustSessionAdmin wrapper
-├── TemplateEngine/Piston.php     ← built-in PHP-native template engine
-├── Tools/                        ← CastingTool, StringTool, MinifyTool, etc.
-└── Websocket/                    ← WebSocket integration (Thruway)
+├── App.php                  singleton (app()); init(), run(), handle()
+├── bootstrap.php            reference bootstrap (the app ships its own)
+├── globalScopeFunctions.php clog(), config()
+├── Cache/                   FileCache, ArrayCache, Cache (default store)
+├── Config/                  Env, Config, MissingEnvironmentException
+├── Console/                 Kernel, Command, Commands/ (queue, schedule, migrate, route, make, config, tenancy)
+├── Contracts/               interfaces (*Blueprint)
+├── Controllers/Manager.php  internal framework docs landing (not a base controller)
+├── DB/                      DatabaseHandler, pool, Migrations/ (Migration, MigrationRunner)
+├── Exceptions/              HttpException + subclasses, ErrorResponder, HttpError, ErrorOptions, Renderers/, handler.php, ExceptionRenderer (1.1 adapter)
+├── Facades/Templating/      Twig, Piston, Smarty, Blade, Plates
+├── Health/                  Health, HealthController
+├── Http/                    Pipeline, ContentNegotiator, ResponseFormat, Middleware/, Client/ (HttpClient, OAuth/)
+├── Idempotency/             Idempotency, cache and database stores
+├── Logging/                 Logger, JsonLogger, Log, LogContext, AuditLog, CliLog, TxtLog
+├── Mailer/                  MailerWrapper (PHPMailer)
+├── Patterns/Singleton.php
+├── Queue/                   Job, Queue, Worker, WorkerOptions, Drivers/
+├── Request/                 Request, RequestType (Navigation, XHR, Fetch)
+├── Response/                Commands (SPA, static), Response
+├── Routing/                 Route, Router, AmbiguityDetector, AmbiguousRoutesException, RouteCache
+├── Scheduling/              Schedule, Event, CronExpression
+├── Security/                Crypt, Casts/, Redactor, HidesEncryptedAttributes
+├── Session/                 ExhaustSessionAdmin, SessionReopenException
+├── Support/                 Paths, DriverManager
+├── Tenancy/                 Tenant, BelongsToTenant, TenantScope, ResolveTenant
+├── Testing/                 InteractsWithHttp, TestResponse, InteractsWithDatabase
+├── TemplateEngine/Piston.php
+├── Tools/                   CastingTool, StringTool, MinifyTool, ...
+└── Websocket/
+resources/js/engeen.js       frontend command engine (+ drivers/ for swal2 and notiflix)
+stubs/                       config/, bin/engeen, docker/ to copy into the app
 ```

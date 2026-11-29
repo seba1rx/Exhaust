@@ -108,12 +108,14 @@ final class Health
             'class' => HealthController::class,
             'function' => 'live',
             'type' => 'api',
+            'session' => 'readonly',
         ]);
         $router->addRouteIfMissing('GET', 'exhaust.ready', [
             'path' => $conf->ready_path ?? '/ready',
             'class' => HealthController::class,
             'function' => 'ready',
             'type' => 'api',
+            'session' => 'readonly',
         ]);
     }
 

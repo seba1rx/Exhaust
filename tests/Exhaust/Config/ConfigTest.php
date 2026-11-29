@@ -74,6 +74,26 @@ final class ConfigTest extends TestCase
         Env::load($this->dir);
     }
 
+    public function test_env_without_app_env_is_production_but_not_defined(): void
+    {
+        file_put_contents($this->dir . '/.env', "EXH_T_HOST=db\n");
+
+        Env::load($this->dir);
+
+        $this->assertNull(env('APP_ENV'));
+        $this->assertSame('production', Env::environment());
+        $this->assertTrue(Env::isProduction());
+    }
+
+    public function test_invalid_app_env_fails_even_when_not_required(): void
+    {
+        file_put_contents($this->dir . '/.env', "APP_ENV=qa\n");
+
+        $this->expectException(MissingEnvironmentException::class);
+        $this->expectExceptionMessage("APP_ENV='qa' is not valid");
+        Env::load($this->dir, []);
+    }
+
     public function test_config_get_with_dot_notation(): void
     {
         $conf = (object) ['db' => (object) ['hosts' => ['a', 'b']], 'arr' => ['x' => ['y' => 1]]];

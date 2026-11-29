@@ -195,14 +195,52 @@ class Commands
     }
 
     /**
-     * Agrega al array de comandos un comando de script a ser ejecutado por la instancia de js del cliente
+     * Adds JavaScript for the client to run (engeen.js evals the "script" command).
      *
-     * @param string $script
-     * @return void
+     * Successive calls accumulate in call order, joined with ";\n", so a
+     * helper adding a script no longer overwrites the controller's. The
+     * command stays a single string because older engeen.js versions eval it
+     * as is (an array would silently not run).
+     *
+     * @param string $script JavaScript code; blank code is ignored
+     * @param bool $replace drop the scripts added before (the 1.1 behaviour)
+     * @return void the minified script is stored in the "script" command
      */
-    public static function script(string $script): void
+    public static function script(string $script, bool $replace = false): void
     {
-        self::$commands["script"] = MinifyTool::js($script);
+        $piece = trim(MinifyTool::js($script));
+        if ($replace) {
+            unset(self::$commands["script"]);
+        }
+        if ($piece === '') {
+            return;
+        }
+
+        $previous = self::$commands["script"] ?? '';
+        self::$commands["script"] = $previous === '' ? $piece : $previous . ";\n" . $piece;
+    }
+
+    /**
+     * Drops every command added so far (tests, long-running workers).
+     *
+     * @return void the command list is empty
+     */
+    public static function reset(): void
+    {
+        self::$commands = [];
+    }
+
+    /**
+     * Validates the commands added so far and wraps them in a JSON Response.
+     *
+     * @param int $status HTTP status code (e.g. 422 for a form with errors)
+     * @return Response
+     * @throws \Exception when a command is not valid (see validateCommands())
+     */
+    public static function toResponse(int $status = 200): Response
+    {
+        self::validateCommands(self::$commands);
+        return Response::json((object) self::$commands, $status, [], JSON_INVALID_UTF8_SUBSTITUTE);
     }
 
     /**

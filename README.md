@@ -101,6 +101,48 @@ Short aliases `get()`, `post()`, `put()`, `patch()` and `delete()` do the same.
 
 Route parameters wrapped in `{braces}` are passed to the action in declaration order, followed by the payload array: `show(int $id, array $payload)`. They also stay available as `app()->request->routeParam('id')`. Every literal segment must match, and an unknown method on a known path answers 405.
 
+### Matching order
+
+`Router::match()` is deterministic: among the routes with the same method and segment count, the one with **more literal segments** wins, whatever the declaration order. So `/users/me` and `/users/{id}` can live together, and `/users/me` always answers `/users/me`. A tie is only possible between ambiguous routes (below); the route declared first wins. `HEAD` falls back to `GET`, and params are URL-decoded.
+
+### Ambiguous routes, `route:check` and `route:cache`
+
+Two routes are **ambiguous** when they have the same method, the same number of segments, the same number of literals, and every position is compatible (equal literals, or a param on either side): `/a/{x}` and `/{y}/b`, `/{a}` and `/{b}`, or the same path twice. `new Router($routes)` throws `Exhaust\Routing\AmbiguousRoutesException` (an `\Exception`) naming method, paths and actions; `pairs()` returns all of them.
+
+The check costs a few milliseconds per request with hundreds of routes, so `App` only runs it in debug (`debug.backend`), or when `routing.check_ambiguity` is `true`. In production, check in CI and cache on deploy:
+
+```bash
+php bin/engeen route:check    # table of ambiguous pairs, exit code 1 when there is any
+php bin/engeen route:cache    # writes storage/cache/routes.php (fails, without a file, on ambiguity or closures)
+php bin/engeen route:clear
+php bin/engeen route:list     # works with ambiguous routes too; shows the session mode
+```
+
+`App` reads `storage/cache/routes.php` while `config/routes.php` and every file it includes keep their modification time and size; editing any of them silently falls back to `routes.php`. With a fresh cache **`routes.php` does not run**, so anything else it does (`Pipeline::alias(...)`, constants, helpers) is lost: register aliases and other side effects in `bootstrap.php` (`route:cache` warns when `routes.php` registers aliases). Only plain data can be cached: middlewares must be string specs (`'throttle:60,60'`, `HmacSignature::class . ':secret'`), not closures or instances (`route:cache` names the route, key and index). With `opcache.validate_timestamps=0`, restart PHP-FPM/Apache (or reset opcache) after `route:cache`.
+
+### Read-only session routes
+
+PHP's file session handler locks the session until the request ends, so parallel requests of one user (several panels loading at once) run one after another. A read-only route releases the lock right before its controller:
+
+```php
+$routes->get('/dashboard/stats', [Stats::class, 'show'])->readOnlySession();
+
+$routes->group(['session' => 'readonly'], function (Route $r) {
+    $r->get('/reports/{id}', [Reports::class, 'show']);
+    $r->post('/reports/{id}/star', [Reports::class, 'star'])->readOnlySession(false);   // this one writes
+});
+```
+
+Routes without a mode follow `session.default_mode` (`'write'` by default); `/health` and `/ready` are read-only. Things to know before marking a route read-only:
+
+- The lock is released after routing, **before the route middlewares** and the controller.
+- `$_SESSION` stays readable, but **what the middlewares and the controller write is discarded**. Write through `app()->sessionManager->write(fn () => $_SESSION['cart'] = $cart)`, which reopens the session, runs the callback and releases it again. Middlewares that write the session (rotating CSRF tokens, switching company) need `write()`, or the route must not be read-only. In debug, a discarded write is logged as a warning.
+- Reopening needs no output yet: after `echo` it throws `SessionReopenException` (buffer with `ob_start()`).
+- `createUserSession()` (login) and `terminate()` (logout) reopen the session by themselves, and the new session id reaches the browser in the response cookie. Keep `session.use_strict_mode=1` (the production recommendation): without it PHP reuses the destroyed id the browser still sends, with or without read-only routes.
+- Parallel requests see a snapshot: a read-only request does not see what a concurrent write request saves after it started.
+
+The session manager must implement `Exhaust\Contracts\ReleasableSessionBlueprint` (`ExhaustSessionAdmin` does).
+
 ---
 
 ## Controllers
@@ -175,10 +217,23 @@ Multiple calls are applied in order. The frontend does `document.getElementById(
 
 ### `script` — run arbitrary JavaScript
 
-The snippet is minified automatically before sending.
+The snippet is minified automatically before sending. Successive calls accumulate in call order (joined with `;\n`), so a helper adding a script does not overwrite the controller's. Blank snippets are ignored; `replace: true` drops what was added before.
 
 ```php
-Commands::script("myApp.loadSection('profile'); myApp.highlightMenu('users');");
+Commands::script("myApp.loadSection('profile')");
+Commands::script("myApp.highlightMenu('users')");    // script = "myApp.loadSection('profile');\nmyApp.highlightMenu('users')"
+Commands::script('onlyThis()', replace: true);
+```
+
+The command stays a single string, so older copies of `engeen.js` keep running it.
+
+---
+
+### `reset` / `toResponse`
+
+```php
+Commands::reset();                           // drop every command (tests, long-running workers)
+return Commands::toResponse(422);            // validate the commands and send them as JSON with a status
 ```
 
 ---
@@ -404,6 +459,19 @@ Engeen.request.delete({ url: '/users/7', payload: { id: 7 } });
 | `toast` | Delegated to the registered driver |
 | `assignValue` | Assigns a global JS variable via `eval()` |
 
+### Errors and `Engeen.request.onError`
+
+Error answers of the framework (404, 405, 422, 500…) carry commands (`log` + `dialog`), so `engeen.js` runs them whatever the status and the screen never freezes. When an answer has no commands — a network error (status `0`), an HTML/text error page, or a 4xx/5xx JSON without commands — `Engeen.request.onError(status, data)` runs. The default opens an error dialog with the driver (title `Error {status}`, `Unexpected response` for a 2xx that is not JSON, or `Network error`; `data.error` as text), or logs to the console and closes the loading dialog without a driver. Override it:
+
+```js
+Engeen.request.onError = (status, data) => {
+    if (status === 401) return Engeen.route('/login');
+    Engeen.popDialog.error({ title: `Error ${status}`, text: data?.error ?? 'Try again' });
+};
+```
+
+`done_script` always runs. Copy the new `engeen.js` to `public/` when upgrading.
+
 ### Triggering dialogs and toasts directly from JS
 
 ```js
@@ -448,7 +516,16 @@ app()->request->getUriParam('page')   // query string: ?page=2
 app()->request->hasUpload()
 ```
 
-Payload values are automatically cast to their detected type (int, float, bool, string).
+Payload values are automatically cast to their detected type: `"42"` → `42`, `"1.5"` → `1.5`, `"TRUE"`/`"FALSE"` → booleans, `"007"` and huge numbers stay strings, nested arrays are walked. JSON `null` stays `null` and booleans stay booleans.
+
+Apps that relied on the 1.0 behaviour (`null` → `""`) can turn on `"request" => ["legacy_null_as_empty_string" => true]` while they migrate. It applies at any depth, logs a deprecation once per request in debug, and will be removed in 2.0:
+
+```php
+// 1.0: {"note": null} → ''   ·   1.1+: null
+$note = (string) ($payload['note'] ?? '');
+```
+
+Paths in `request.ignore` are compared by whole leading segments: `'assets'`, `'/assets'` and `'assets/'` ignore `/assets` and `/assets/x.js` but not `/assetsx`; `'assets/vendor'` only ignores that directory. Ignored paths that still reach PHP answer 404.
 
 ---
 
@@ -767,9 +844,11 @@ $routes->get('/status', [StatusController::class])->api();   // single route
 
 | Type | Dispatch | Errors |
 |------|----------|--------|
-| `spa` (default) | navigation renders the main template, XHR/fetch reach the controller | Commands (dialog) / HTML 500 page |
+| `spa` (default) | navigation renders the main template, XHR/fetch reach the controller | Commands (dialog) for XHR/fetch, HTML curtain for browsers |
 | `api` | always the controller | JSON `{error, code, request_id}` with the right status |
-| `raw` | always the controller | `text/plain` |
+| `raw` | always the controller | `text/plain` (JSON when the client asks for it) |
+
+Every error has the right status in every format; see [HTTP errors and status codes](#http-errors-and-status-codes).
 
 Set `"headless" => true` in `config/config.php` for an API-only app: no template engine is loaded and every route behaves like `api`.
 
@@ -822,6 +901,77 @@ Legacy `->middlewares([...])` (short names run by the app's base Controller) kee
 
 ---
 
+## HTTP errors and status codes
+
+`App::run()` answers every outcome with a `Response` that has an explicit status (a status set earlier with `http_response_code()` never leaks, and `HEAD` gets no body). Errors go through `Exhaust\Exceptions\ErrorResponder`, which picks the format with `Exhaust\Http\ContentNegotiator`:
+
+1. `raw` route and the client does not want JSON → **Text** (`404 Not Found`)
+2. `api` route, `raw` route wanting JSON, or headless app → **Json** (`{error, code, request_id}`)
+3. async request (`X-Requested-With: xmlhttprequest` or `fetch`) → **Commands** (log + dialog, plus `error`, `code`, `request_id`)
+4. the client wants JSON (`Accept`/`Content-Type`) → **Json**
+5. `Accept` mentions `text/html` (browsers) → **Html** (curtain)
+6. anything else (curl, `*/*`, `image/*`) → **Text**
+
+Throw the exception that says what happened; its message is shown to the client:
+
+| Exception | Status | Extras |
+|-----------|--------|--------|
+| `BadRequestHttpException($message, $details)` | 400 | |
+| `UnauthorizedHttpException($challenge, $message)` | 401 | `WWW-Authenticate` when `$challenge` is given |
+| `ForbiddenHttpException` | 403 | |
+| `NotFoundHttpException` | 404 | |
+| `MethodNotAllowedHttpException($allowed)` | 405 | `Allow` |
+| `ConflictHttpException` | 409 | |
+| `UnprocessableEntityHttpException($errors)` | 422 | `errors` field in the JSON body |
+| `TooManyRequestsHttpException($retryAfter)` | 429 | `Retry-After` |
+| `ServiceUnavailableHttpException($retryAfter)` | 503 | `Retry-After` |
+| `HttpException($status, ...)` | any | all of them extend it |
+
+Other exceptions are a 500 with a generic message. The real message is shown with `debug.backend`, and also to SPA users (dialog, curtain) with `exception.show_detail`; api clients never see it because of `show_detail`.
+
+| Situation | Status | Json | Text | Commands | Html |
+|-----------|--------|------|------|----------|------|
+| Route OK | 200 / the controller's `Response` / 204 for `null` (api) | body | body | commands | template |
+| Browser GET/HEAD to an unknown path | 200 (SPA deep-link fallback) | – | – | – | main template |
+| Unknown path (anything else) | 404 | `{error, code}` | `404 Not Found` | app NotFound commands or 404 dialog | curtain 404 |
+| Known path, other method | 405 + `Allow` | yes | yes | dialog | curtain |
+| Path in `request.ignore` that reached PHP | 404 | yes | yes | yes | curtain |
+| Remote address not allowed | 403 (`Forbidden`; the address goes to the log, and to `remote_address` with debug) | yes | yes | dialog | curtain |
+| Middleware 401/403/429 | same, with `WWW-Authenticate`/`Retry-After` | yes | yes | dialog | curtain |
+| `HttpException` from a controller | its status | message | message | dialog | curtain |
+| Unexpected `Throwable` / invalid commands | 500 | generic (message with debug) | same | generic (show_detail or debug) | 500 curtain |
+| Maintenance / construction | 503 + `Retry-After` | yes | yes | dialog | the maintenance template |
+| `HEAD` | same as GET | no body | | | |
+| Error before `run()` without app | 500 | minimal | | minimal | `<h1>` |
+| Expired session (`terminate_session`) | 200 (unchanged) | | | `{}` (unchanged) | |
+
+**Unknown paths from engeen.js.** An async request to an unknown path runs the invokable `routing.not_found_controller` (default `App\Controllers\NotFound`, `null` disables it). Its commands are sent with status **404**; return a `Response` to choose another status, e.g. `return Response::json(Commands::all(), 200);`.
+
+**Curtains.** `resources/html_curtains/{status}.html`, then `4xx.html`/`5xx.html`, then `500.html`, which answers any status as in 1.1 (the old `html_courtains/` directory still works). Add `404.html` or `4xx.html` so client errors do not show the server error page; a single curtain can also branch on `$status`. They are PHP files with the 1.1 variables in scope: `$t` (the Throwable, or an `HttpException` for a bare status), `$conf`, `$request` and `$debug`, plus `$status`, `$message` (client-safe) and `$requestId`. Without curtains the page is `<h1>404 Not Found</h1>`. A curtain must tolerate `$conf === null` (it happens when the error occurs before the app finished booting).
+
+**Encoding.** Commands and error bodies replace invalid UTF-8 with U+FFFD (an exception message from a latin1 database still shows); `Response::json()` of your own controllers still fails on it.
+
+**Dialog texts** come from `exception.dialog.title` / `text` (placeholders `{status}`, `{reason}`, `{message}`). By default the title is the reason phrase and the text is the message, or "Contact the system manager or try again" for a hidden server error.
+
+**Reporting and custom renderers.** Exceptions answered with status ≥ 500 are written to `error_log` with request id, method, path, class, message and location (plus the trace with `exception.show_trace`). That includes `HttpException`s ≥ 500 thrown on purpose; bare statuses (`forStatus()`: maintenance 503, 404, 405) are never reported. Errors handled by `run()` no longer reach the app's `set_exception_handler`, so plug your tracker in here:
+
+```php
+use Exhaust\Exceptions\ErrorResponder;
+use Exhaust\Http\ResponseFormat;
+
+ErrorResponder::reportUsing(fn (\Throwable $e, Request $request) => \Sentry\captureException($e));
+ErrorResponder::reportUsing(fn ($e, $r) => $e instanceof ServiceUnavailableHttpException ? null : Sentry::capture($e));   // skip planned 503s
+ErrorResponder::use(ResponseFormat::Html, new MyErrorPages());     // implements ErrorRendererBlueprint
+ErrorResponder::respond($e, $request);                             // build the same answer yourself
+ErrorResponder::reset();                                           // tests
+```
+
+`App::enMantencion(?int $retryAfter)` and `enConstruccion()` answer 503 with `Retry-After` (default `maintenance.retry_after`): browsers get the curtain template, other clients the 503 in their format. `maintenanceResponse()` / `constructionResponse()` build it without sending.
+
+**jQuery clients.** With real statuses, `$.ajax` runs `.fail()` instead of `.done()` for 4xx/5xx. Use `.always()`, or `.fail(xhr => run(xhr.responseJSON))`, or keep 200 by returning `Response::json(Commands::all(), 200)` from the NotFound controller. `engeen.js` is not affected.
+
+---
+
 ## Queues and workers
 
 ```php
@@ -867,7 +1017,8 @@ return [
 - Commands extend `Exhaust\Console\Command` (`$signature`, `$description`, `handle(): int`).
 - Migrations: `make:migration create_orders_table --create=orders`, `migrate`, `migrate:status`, `migrate:rollback [--step=N]`. Files return `new class extends Exhaust\DB\Migrations\Migration` and use `$this->schema()`.
 - Scheduler: one cron line `* * * * * php bin/engeen schedule:run`, or `schedule:work` as a container process.
-- Generators: `make:controller [--api]`, `make:model [--tenant]`, `make:job`, `make:command`, `make:middleware`. Also `route:list`, `db:seed`, `config:cache`, `config:clear` and `tenancy:audit`.
+- Generators: `make:controller [--api]`, `make:model [--tenant]`, `make:job`, `make:command`, `make:middleware`. Also `route:list`, `route:check`, `route:cache`, `route:clear`, `db:seed`, `config:cache`, `config:clear` and `tenancy:audit`.
+- Leave built-in commands out with `'disable' => ['migrate', 'migrate:*', 'make:migration', 'db:seed']` in `config/console.php` (fnmatch patterns), or `$kernel->disable(...)` before `withDefaults()`. An app command with the name of a built-in one (e.g. its own `migrate`) replaces it.
 
 ## Outgoing HTTP and OAuth2
 
@@ -922,6 +1073,10 @@ Log::channel('webhooks')->info('Order {id} received', ['id' => $id]);   // one J
 AuditLog::record('uber.order.created', $request->json(), reference: $eventId, raw: $request->rawBody());
 ```
 
+Required variables are opt-in. `APP_ENV` is optional: `Env::load()` does not define it, so `env('APP_ENV')` is `null` when it is not set, while `Env::environment()` and `Env::isProduction()` treat it as `production`. List it in `required` to make it mandatory; a value outside `Env::ENVIRONMENTS` always fails.
+
+Define `APP_ROOT` in `public/index.php` and `bin/engeen` (`define('APP_ROOT', dirname(__DIR__));`) so `Support\Paths` resolves the same root from the web server and the CLI; the config stubs build every path with `Paths::base()`.
+
 Keep secrets in `.env` or the container environment only, and never commit them.
 
 ## Testing helpers
@@ -942,6 +1097,8 @@ final class UberWebhookTest extends TestCase
     }
 }
 ```
+
+Exceptions in `http()` become the error answer with debug on. By default the body is JSON (text on raw routes) whatever the headers, as in 1.1; set `protected bool $negotiateErrorFormat = true;` in the test to get the production format (commands for `X-Requested-With`, curtains for `Accept: text/html`, ...).
 
 `InteractsWithDatabase::migrateFresh($connection, $path)` rebuilds a test database. Fakes: `Queue::fake()`, `Http::fake()`, `ArrayCache`.
 
@@ -972,7 +1129,11 @@ app()->render('folder/template.html.twig', ['user' => $user]);
 ## Running tests
 
 ```bash
-./vendor/bin/phpunit
+./vendor/bin/phpunit --display-warnings
+
+# Slow groups, excluded by default
+./vendor/bin/phpunit --group integration --display-warnings   # php -S + curl (session lock and cookies)
+./vendor/bin/phpunit --group performance --display-warnings   # router timings
 
 # With HTML coverage report (requires Xdebug)
 XDEBUG_MODE=coverage ./vendor/bin/phpunit --coverage-html coverage/

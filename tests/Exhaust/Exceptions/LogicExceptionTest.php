@@ -54,6 +54,8 @@ final class LogicExceptionTest extends TestCase
         $this->assertIsArray($decoded);
         $this->assertArrayHasKey('log', $decoded);
         $this->assertArrayHasKey('dialog', $decoded);
+        $this->assertSame(['text' => '500 Internal Server Error'], $decoded['log']['error']);
+        $this->assertSame('Contact the system manager or try again', $decoded['dialog']['error']['text']);
     }
 
     public function test_invoke_includes_debug_info_when_backend_debug_on(): void
@@ -71,7 +73,9 @@ final class LogicExceptionTest extends TestCase
 
         $decoded = json_decode($output, true);
         $this->assertArrayHasKey('debug', $decoded['log']);
-        $this->assertEquals('debug message', $decoded['log']['debug']['msg']);
+        // 1.2: log.debug follows the engeen.js log shape {text, details}
+        $this->assertSame(LogicException::class, $decoded['log']['debug']['text']);
+        $this->assertEquals('debug message', $decoded['log']['debug']['details']['message']);
     }
 
     public function test_invoke_shows_detail_in_dialog_when_enabled(): void

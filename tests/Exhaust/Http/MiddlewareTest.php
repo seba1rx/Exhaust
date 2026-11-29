@@ -31,6 +31,11 @@ final class TagMiddleware implements RouteMiddlewareBlueprint
 
 final class MiddlewareTest extends TestCase
 {
+    protected function tearDown(): void
+    {
+        Pipeline::resetAliases();
+    }
+
     private function ok(): \Closure
     {
         return static fn (Request $r): Response => Response::text('ok');
@@ -64,6 +69,15 @@ final class MiddlewareTest extends TestCase
         Pipeline::run($request, ['tag:x'], $this->ok());
 
         $this->assertSame(['x:0'], $request->attributes['tags']);
+    }
+
+    public function test_pipeline_aliases_lists_built_in_and_registered_aliases(): void
+    {
+        Pipeline::alias('tag', TagMiddleware::class);
+        $aliases = Pipeline::aliases();
+
+        $this->assertSame(RateLimit::class, $aliases['throttle']);
+        $this->assertSame(TagMiddleware::class, $aliases['tag']);
     }
 
     public function test_pipeline_rejects_unknown_middleware(): void

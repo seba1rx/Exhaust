@@ -73,6 +73,42 @@ final class KernelTest extends TestCase
         $this->assertNotNull(Kernel::fromConfig('/nope.php')->find('migrate'));
     }
 
+    public function test_disable_skips_matching_built_in_commands(): void
+    {
+        $kernel = (new Kernel())->disable('migrate', 'migrate:*', 'make:migration')->withDefaults();
+
+        $this->assertNull($kernel->find('migrate'));
+        $this->assertNull($kernel->find('migrate:rollback'));
+        $this->assertNull($kernel->find('make:migration'));
+        $this->assertNotNull($kernel->find('make:controller'));
+        $this->assertNotNull($kernel->find('queue:work'));
+    }
+
+    public function test_disable_after_defaults_is_rejected(): void
+    {
+        $this->expectException(\LogicException::class);
+        (new Kernel())->withDefaults()->disable('migrate');
+    }
+
+    public function test_from_config_disables_and_app_command_replaces_built_in(): void
+    {
+        file_put_contents($this->root . '/config/console.php', <<<'PHP'
+<?php
+return [
+    'disable' => ['db:seed', 'migrate:*'],
+    'commands' => [new class extends Exhaust\Console\Command {
+        public string $signature = 'migrate';
+        protected function handle(): int { $this->line('app migrate'); return self::SUCCESS; }
+    }],
+];
+PHP);
+        $kernel = Kernel::fromConfig($this->root . '/config/console.php');
+
+        $this->assertNull($kernel->find('db:seed'));
+        $this->assertNull($kernel->find('migrate:status'));
+        $this->assertSame([0, "app migrate\n"], $this->call($kernel, 'migrate'));
+    }
+
     public function test_run_with_argv(): void
     {
         $kernel = (new Kernel())->add(GreetCommand::class);

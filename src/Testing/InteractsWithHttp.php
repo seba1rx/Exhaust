@@ -5,9 +5,12 @@ declare(strict_types=1);
 namespace Exhaust\Testing;
 
 use Exhaust\App;
-use Exhaust\Exceptions\ExceptionRenderer;
+use Exhaust\Exceptions\ErrorOptions;
+use Exhaust\Exceptions\ErrorResponder;
 use Exhaust\Health\Health;
+use Exhaust\Http\ResponseFormat;
 use Exhaust\Request\Request;
+use Exhaust\Response\Response;
 use Exhaust\Routing\Router;
 use Exhaust\Support\Paths;
 use Exhaust\Tenancy\Tenant;
@@ -37,6 +40,14 @@ use PHPUnit\Framework\Assert;
 trait InteractsWithHttp
 {
     /**
+     * false (default): errors are JSON (text for raw routes), as in 1.1, whatever
+     * the headers. true: the format is negotiated like in production (commands
+     * for X-Requested-With, HTML curtain for Accept: text/html, ...).
+     * @var bool
+     */
+    protected bool $negotiateErrorFormat = false;
+
+    /**
      * Builds the router used by http(); override to use custom routes.
      *
      * @return Router
@@ -51,8 +62,9 @@ trait InteractsWithHttp
     /**
      * Sends a request through the route middlewares and controller.
      *
-     * Exceptions become the error response an api route would send, so
-     * tests can assert on 401/422/500 statuses.
+     * Exceptions become the error response (with debug on), so tests can
+     * assert on 401/422/500 statuses: JSON (text on raw routes) unless
+     * $negotiateErrorFormat is true.
      *
      * @param string $method
      * @param string $uri path with optional query string
@@ -69,9 +81,26 @@ trait InteractsWithHttp
         try {
             $response = App::toResponse($this->router()->dispatch($request));
         } catch (\Throwable $e) {
-            $response = ExceptionRenderer::render($e, $request, debug: true);
+            $response = $this->exhaustErrorResponse($e, $request);
         }
         return new TestResponse($response);
+    }
+
+    /**
+     * Builds the error answer of an exception, with debug on.
+     *
+     * @param \Throwable $e
+     * @param Request $request
+     * @return Response
+     */
+    private function exhaustErrorResponse(\Throwable $e, Request $request): Response
+    {
+        $options = new ErrorOptions(debug: true);
+        if ($this->negotiateErrorFormat) {
+            return ErrorResponder::respond($e, $request, $options);
+        }
+        $format = $request->routeType() === 'raw' && !$request->wantsJson() ? ResponseFormat::Text : ResponseFormat::Json;
+        return ErrorResponder::respondAs($e, $request, $format, $options);
     }
 
     /**

@@ -4,7 +4,12 @@
  * Define here your global vars in the global scope
  *
  * define("MY_VAR", "MY VAULE");
+ *
+ * Paths come from Exhaust\Support\Paths (APP_ROOT, else the parent of the
+ * web root, else the current directory), so they are the same from the
+ * web server and from bin/engeen. Define APP_ROOT in public/index.php and
+ * bin/engeen to make it explicit.
  */
-define("ENGEEN_VIEWS", $_SERVER['DOCUMENT_ROOT']."/../resources/engeen_templates");
-define("VIEWS", $_SERVER['DOCUMENT_ROOT']."/../resources/templates");
-define("CURTAINS", $_SERVER['DOCUMENT_ROOT']."/../resources/html_curtains");
+define("ENGEEN_VIEWS", \Exhaust\Support\Paths::base('resources/engeen_templates'));
+define("VIEWS", \Exhaust\Support\Paths::base('resources/templates'));
+define("CURTAINS", \Exhaust\Support\Paths::base('resources/html_curtains'));

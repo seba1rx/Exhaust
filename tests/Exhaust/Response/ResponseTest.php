@@ -64,6 +64,17 @@ final class ResponseTest extends TestCase
         $this->assertSame('', ob_get_clean());
     }
 
+    public function test_send_without_body_for_head(): void
+    {
+        $response = Response::text('body', 201);
+        ob_start();
+        $response->send(withBody: false);
+
+        $this->assertSame('', ob_get_clean());
+        $this->assertSame(201, http_response_code());
+        $this->assertTrue($response->isSent());
+    }
+
     public function test_app_to_response_normalizes_controller_results(): void
     {
         $this->assertSame(204, App::toResponse(null)->getStatus());

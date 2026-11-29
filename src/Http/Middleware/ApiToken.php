@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Exhaust\Http\Middleware;
 
 use Exhaust\Contracts\RouteMiddlewareBlueprint;
-use Exhaust\Exceptions\HttpException;
+use Exhaust\Exceptions\UnauthorizedHttpException;
 use Exhaust\Request\Request;
 
 /**
@@ -34,19 +34,19 @@ class ApiToken implements RouteMiddlewareBlueprint
     /**
      * {@inheritDoc}
      *
-     * @throws HttpException 401 when the token is missing or not valid
+     * @throws UnauthorizedHttpException 401 when the token is missing or not valid
      */
     public function handle(Request $request, \Closure $next): mixed
     {
         $token = $this->header === null ? $request->bearerToken() : $request->header($this->header);
         if ($token === null || $token === '') {
-            throw new HttpException(401, 'Missing API token', ['WWW-Authenticate' => 'Bearer']);
+            throw new UnauthorizedHttpException('Bearer', 'Missing API token');
         }
 
         if ($this->tokens instanceof \Closure) {
             $client = ($this->tokens)($token, $request);
             if (!$client) {
-                throw new HttpException(401, 'Invalid API token', ['WWW-Authenticate' => 'Bearer']);
+                throw new UnauthorizedHttpException('Bearer', 'Invalid API token');
             }
             $request->attributes['api_client'] = $client;
             return $next($request);
@@ -58,6 +58,6 @@ class ApiToken implements RouteMiddlewareBlueprint
             }
         }
 
-        throw new HttpException(401, 'Invalid API token', ['WWW-Authenticate' => 'Bearer']);
+        throw new UnauthorizedHttpException('Bearer', 'Invalid API token');
     }
 }

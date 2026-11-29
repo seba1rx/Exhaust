@@ -1,18 +1,9 @@
 <?php
 
-/**
- * In order to get a clean path to the template files lets get the base path of the app.
- * In docker it should be in "/var/www/html/" but in local dev it is in /home.
- * It is better to calculate the base path so it is compatible with any file system
- */
-if(empty($_SERVER['DOCUMENT_ROOT'])){
-    ## cli
-    $base_path = __DIR__ . "/../";
-}else{
-    ## web server
-    $base_path = rtrim($_SERVER['DOCUMENT_ROOT'], "public");
-    $base_path = rtrim($base_path, "/");
-}
+// Base path of the app from Exhaust\Support\Paths (APP_ROOT, else the parent of
+// the web root, else the current directory). Define APP_ROOT in public/index.php
+// and in bin/engeen so the web server and the CLI resolve the same directory.
+$base_path = \Exhaust\Support\Paths::base();
 $tpl_engine_conf = app()->conf->template_engine->configuration;
 $templatesBaseDir = [
     "{$base_path}/{$tpl_engine_conf->pathToTemplates}",

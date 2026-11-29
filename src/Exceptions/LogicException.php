@@ -1,71 +1,45 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Exhaust\Exceptions;
 
 use \Exception;
+use Exhaust\Request\Request;
 
+/**
+ * Error of the app or framework logic (misconfiguration, missing template engine...).
+ *
+ * Not an HttpException: it answers a 500 whose message is only shown with debug
+ * (or exception.show_detail on SPA requests).
+ */
 final class LogicException extends Exception
 {
     /**
-     * Handles exceptions thrown in logic
+     * Sends the error answer of an exception (log + dialog commands for engeen.js).
      *
+     * @deprecated 1.2.0 App::run() and the global handler answer errors through ErrorResponder; removed in 2.0
      * @param \Exhaust\Exceptions\LogicException $e
-     * @param object $conf
-     * @return void
+     * @param object $conf app configuration (debug, exception.show_detail/show_trace/dialog)
+     * @return void the error response is written to the output
      */
     public function __invoke(LogicException $e, object $conf): void
     {
-        http_response_code(response_code: 500);
+        ErrorResponder::respond($e, self::currentRequest(), ErrorOptions::fromConfig($conf))->send();
+    }
 
-        $response = [];
-        $exception = [
-            'msg' => $e->getMessage(),
-            'file' => $e->getFile(),
-            'line' => $e->getLine(),
-        ];
-
-        $trace = $e->getTrace();
-        if($conf->exception->show_trace){
-            $exception['trace'] = $trace;
+    /**
+     * Returns the request being answered.
+     *
+     * @return Request app()->request, or an async request so the answer keeps the 1.1 commands shape
+     */
+    private static function currentRequest(): Request
+    {
+        try {
+            $request = function_exists('app') ? app()->request : null;
+        } catch (\Throwable) {
+            $request = null;
         }
-
-        $msg = "An error occured during the execution of the application";
-
-        $response['log'] = [
-            "error" => $msg,
-        ];
-        $response['dialog'] = [
-            "error" => [
-                "title" => $msg,
-                "text" => "Contact the system manager or try again",
-            ],
-        ];
-
-        if($conf->debug->backend){
-            $response['log']['debug'] = $exception;
-        }
-
-        if($conf->exception->show_detail){
-            $response['dialog']['error']['text'] = $e->getMessage();
-        }
-
-        error_log($e->getFile() ." # ". $e->getLine() . " " .  $e->getMessage());
-
-        $trace = $e->getTrace();
-        if($conf->exception->show_trace){
-            foreach($trace as $key => $frame){
-                $trace_item = "";
-                if(isset($frame['file'])) $trace_item .= $frame['file'] . " ";
-                if(isset($frame['line'])) $trace_item .= $frame['line'] . " ";
-                if(isset($frame['function'])) $trace_item .= $frame['function'] . " ";
-                if(isset($frame['class'])) $trace_item .= $frame['class'] . " ";
-                if(isset($frame['type'])) $trace_item .= $frame['type'] . " ";
-                error_log($trace_item);
-            }
-            error_log("####################");
-        }
-
-        header('Content-Type: application/json; charset=utf-8');
-        echo json_encode($response, JSON_INVALID_UTF8_IGNORE, JSON_PARTIAL_OUTPUT_ON_ERROR);
+        return $request instanceof Request ? $request : Request::create('GET', '/', ['X-Requested-With' => 'xmlhttprequest']);
     }
 }

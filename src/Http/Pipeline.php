@@ -24,17 +24,30 @@ use Exhaust\Request\Request;
  */
 final class Pipeline
 {
-    /**
-     * Short names usable in middleware specs
-     * @var array<string, class-string>
-     */
-    private static array $aliases = [
+    /** Built-in aliases, restored by resetAliases() */
+    private const DEFAULT_ALIASES = [
         'token' => ApiToken::class,
         'hmac' => HmacSignature::class,
         'throttle' => RateLimit::class,
         'ip' => IpAllowlist::class,
         'idempotent' => Idempotent::class,
     ];
+
+    /**
+     * Short names usable in middleware specs
+     * @var array<string, class-string>
+     */
+    private static array $aliases = self::DEFAULT_ALIASES;
+
+    /**
+     * Removes the aliases registered by the app, keeping the built-in ones (tests).
+     *
+     * @return void only the built-in aliases remain
+     */
+    public static function resetAliases(): void
+    {
+        self::$aliases = self::DEFAULT_ALIASES;
+    }
 
     /**
      * Registers a short name for a middleware class.
@@ -46,6 +59,16 @@ final class Pipeline
     public static function alias(string $alias, string $class): void
     {
         self::$aliases[$alias] = $class;
+    }
+
+    /**
+     * Returns the registered aliases (read-only copy).
+     *
+     * @return array<string, class-string> alias => class
+     */
+    public static function aliases(): array
+    {
+        return self::$aliases;
     }
 
     /**

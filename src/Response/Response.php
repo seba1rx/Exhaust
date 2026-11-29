@@ -49,12 +49,13 @@ class Response
      * @param mixed $data anything json_encode accepts
      * @param int $status HTTP status code
      * @param array<string, string> $headers extra headers
+     * @param int $flags extra json_encode flags, e.g. JSON_INVALID_UTF8_SUBSTITUTE
      * @return static
      * @throws \JsonException when $data can not be encoded
      */
-    public static function json(mixed $data, int $status = 200, array $headers = []): static
+    public static function json(mixed $data, int $status = 200, array $headers = [], int $flags = 0): static
     {
-        $body = json_encode($data, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        $body = json_encode($data, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | $flags);
         return new static($body, $status, ['Content-Type' => 'application/json; charset=utf-8'] + $headers);
     }
 
@@ -114,15 +115,17 @@ class Response
      * @param string|null $message defaults to the reason phrase of the status
      * @param array<string, mixed> $details extra fields merged into the body
      * @param string|null $requestId correlation id to echo back
+     * @param int $flags extra json_encode flags, e.g. JSON_INVALID_UTF8_SUBSTITUTE
      * @return static
+     * @throws \JsonException when the body can not be encoded
      */
-    public static function error(int $status, ?string $message = null, array $details = [], ?string $requestId = null): static
+    public static function error(int $status, ?string $message = null, array $details = [], ?string $requestId = null, int $flags = 0): static
     {
         $body = ['error' => $message ?? HttpException::reason($status), 'code' => $status];
         if ($requestId !== null) {
             $body['request_id'] = $requestId;
         }
-        return static::json($body + $details, $status);
+        return static::json($body + $details, $status, [], $flags);
     }
 
     /**
@@ -244,12 +247,13 @@ class Response
     /**
      * Writes status, headers and body to the output.
      *
-     * Headers are skipped when output already started (e.g. under PHPUnit);
-     * the body is always written. Calling it twice does nothing the second time.
+     * Headers are skipped when output already started; the body is written
+     * unless $withBody is false. Calling it twice does nothing the second time.
      *
+     * @param bool $withBody false for HEAD requests: status and headers only
      * @return void emits the response
      */
-    public function send(): void
+    public function send(bool $withBody = true): void
     {
         if ($this->sent) {
             return;
@@ -263,7 +267,7 @@ class Response
             }
         }
 
-        if ($this->status !== 204 && $this->status !== 304) {
+        if ($withBody && $this->status !== 204 && $this->status !== 304) {
             echo $this->body;
         }
     }

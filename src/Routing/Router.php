@@ -5,18 +5,32 @@
 
 namespace Exhaust\Routing;
 
+use Exhaust\Exceptions\ErrorResponder;
+use Exhaust\Exceptions\MethodNotAllowedHttpException;
+use Exhaust\Exceptions\NotFoundHttpException;
+use Exhaust\Http\ContentNegotiator;
 use Exhaust\Http\Pipeline;
+use Exhaust\Http\ResponseFormat;
 use Exhaust\Request\Request;
+use Exhaust\Response\Commands;
 use Exhaust\Response\Response;
-use Exhaust\Tools\StringTool;
 
+/**
+ * Matches requests against the app routes and dispatches them.
+ *
+ * Routes are indexed by method and segment count and sorted by literal count,
+ * so match() only looks at the routes that could match and stops at the first
+ * hit. The ambiguity check (AmbiguityDetector) runs on construction unless
+ * $checkAmbiguity is false: App enables it only in debug (or with
+ * routing.check_ambiguity) and `php bin/engeen route:check` runs it in CI.
+ */
 final class Router
 {
     /** HTTP methods the router knows about */
     public const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
 
-    /** Controller the app must provide for unmatched SPA requests */
-    private const NOT_FOUND_CONTROLLER = 'App\\Controllers\\NotFound';
+    /** Controller the app may provide for unmatched async SPA requests */
+    public const DEFAULT_NOT_FOUND_CONTROLLER = 'App\\Controllers\\NotFound';
 
     /**
      * Holds the defined routes, by method then name
@@ -25,23 +39,81 @@ final class Router
     protected $routes;
 
     /**
-     * @param array $routes output of Route::all()
-     * @throws \Exception when two routes are ambiguous
+     * Routes by method and segment count, sorted by literal count (desc, stable)
+     * @var array<string, array<int, array<int, array{name: string, literals: array<int, string>, params: array<int, string>, literalCount: int}>>>
      */
-    public function __construct(array $routes)
+    private array $index = [];
+
+    /**
+     * Route names by method and normalized path, to detect duplicates in addRouteIfMissing()
+     * @var array<string, array<string, string>>
+     */
+    private array $paths = [];
+
+    /**
+     * Invokable controller answering unmatched async SPA requests, null to disable it
+     * @var string|null
+     */
+    private ?string $notFoundController = self::DEFAULT_NOT_FOUND_CONTROLLER;
+
+    /**
+     * @param array $routes output of Route::all() (or of the route cache)
+     * @param bool $checkAmbiguity run the ambiguity check (skip it in production, run route:check in CI)
+     * @throws AmbiguousRoutesException when two routes are ambiguous and $checkAmbiguity is true
+     */
+    public function __construct(array $routes, bool $checkAmbiguity = true)
     {
         foreach (self::METHODS as $method) {
             $this->routes[$method] = [];
+            $this->index[$method] = [];
+            $this->paths[$method] = [];
             foreach ($routes[$method] ?? [] as $name => $route) {
-                $route['name'] = $name;
-                $route['type'] ??= 'spa';
-                $route['pipeline'] ??= [];
-                $route['function'] ??= null;
-                $this->routes[$method][$name] = $route;
+                $this->store($method, (string) $name, $route);
+            }
+            foreach ($this->index[$method] as $count => $bucket) {
+                $this->index[$method][$count] = self::sortByLiterals($bucket);
             }
         }
 
-        $this->checkForAmbiguousRoutes();
+        if ($checkAmbiguity) {
+            $this->assertUnambiguous();
+        }
+    }
+
+    /**
+     * Lists the pairs of routes the router can not tell apart.
+     *
+     * @return array<int, array{method: string, a: string, b: string, pathA: string, pathB: string, actionA: string, actionB: string}>
+     */
+    public function ambiguities(): array
+    {
+        return AmbiguityDetector::find($this->routes);
+    }
+
+    /**
+     * Fails when there are ambiguous routes.
+     *
+     * @return void returns normally when every route can be told apart
+     * @throws AmbiguousRoutesException listing every ambiguous pair
+     */
+    public function assertUnambiguous(): void
+    {
+        $pairs = $this->ambiguities();
+        if ($pairs !== []) {
+            throw new AmbiguousRoutesException($pairs);
+        }
+    }
+
+    /**
+     * Sets the invokable controller that answers unmatched async SPA requests.
+     *
+     * @param string|null $class controller class, null to always answer with the default 404
+     * @return static
+     */
+    public function setNotFoundController(?string $class): static
+    {
+        $this->notFoundController = $class;
+        return $this;
     }
 
     /**
@@ -56,24 +128,27 @@ final class Router
 
     /**
      * Adds a route after construction (used for built-in routes like /health),
-     * unless the app already defines that method + path.
+     * unless the app already defines that method + path. A route with the
+     * same name is replaced, as overwriting the route array did in 1.1.
      *
      * @param string $method HTTP method
      * @param string $name route name
-     * @param array<string, mixed> $route route definition (path, class, function, type, pipeline)
+     * @param array<string, mixed> $route route definition (path, class, function, type, pipeline, session)
      * @return bool true when added, false when the app already has the path
      */
     public function addRouteIfMissing(string $method, string $name, array $route): bool
     {
         $method = strtoupper($method);
-        foreach ($this->routes[$method] as $existing) {
-            if (rtrim($existing['path'], '/') === rtrim($route['path'], '/')) {
-                return false;
-            }
+        if (isset($this->paths[$method][self::normalize((string) $route['path'])])) {
+            return false;
         }
-        $route += ['type' => 'spa', 'pipeline' => [], 'function' => null];
-        $route['name'] = $name;
-        $this->routes[$method][$name] = $route;
+
+        $this->remove($method, $name);
+        $entry = $this->store($method, $name, $route);
+        $count = count($entry['literals']) + count($entry['params']);
+        $bucket = $this->index[$method][$count];
+        array_pop($bucket);
+        $this->index[$method][$count] = self::insertSorted($bucket, $entry);
         return true;
     }
 
@@ -81,8 +156,10 @@ final class Router
      * Finds the route for a method and path.
      *
      * Literal segments must match exactly; {param} segments match any value.
-     * When several routes match, the one with more literal segments wins.
-     * HEAD requests fall back to GET routes.
+     * When several routes match, the one with more literal segments wins
+     * (/users/me beats /users/{id} whatever the declaration order). A tie is
+     * only possible between ambiguous routes (see route:check); then the one
+     * declared first wins. HEAD requests fall back to GET routes.
      *
      * @param string $method HTTP method
      * @param string $path request path, e.g. /users/5
@@ -95,48 +172,19 @@ final class Router
             $method = 'GET';
         }
 
-        $requestSegments = $this->getRouteSegments(trim($path, '/'));
+        $requestSegments = AmbiguityDetector::segments($path);
 
-        if ($requestSegments === []) {
-            foreach ($this->routes[$method] ?? [] as $route) {
-                if (trim($route['path'], '/') === '') {
-                    return $route + ['params' => []];
-                }
-            }
-            if ($method === 'GET' && isset($this->routes['GET']['base'])) {
-                return $this->routes['GET']['base'] + ['params' => []];
-            }
-            return null;
-        }
-
-        $best = null;
-        $bestScore = -1;
-        foreach ($this->routes[$method] ?? [] as $route) {
-            $routeSegments = $this->getRouteSegments(trim($route['path'], '/'));
-            if (count($routeSegments) !== count($requestSegments)) {
-                continue;
-            }
-
-            $params = [];
-            $score = 0;
-            foreach ($routeSegments as $index => $segment) {
-                if (StringTool::isWrappedBetween(haystack: $segment, firstChar: '{', finalChar: '}')) {
-                    $params[trim($segment, '{}')] = rawurldecode($requestSegments[$index]);
-                    continue;
-                }
-                if ($segment !== $requestSegments[$index]) {
-                    continue 2;
-                }
-                $score++;
-            }
-
-            if ($score > $bestScore) {
-                $best = $route + ['params' => $params];
-                $bestScore = $score;
+        foreach ($this->index[$method][count($requestSegments)] ?? [] as $entry) {
+            $params = self::matchEntry($entry, $requestSegments);
+            if ($params !== null) {
+                return $this->routes[$method][$entry['name']] + ['params' => $params];
             }
         }
 
-        return $best;
+        if ($requestSegments === [] && $method === 'GET' && isset($this->routes['GET']['base'])) {
+            return $this->routes['GET']['base'] + ['params' => []];
+        }
+        return null;
     }
 
     /**
@@ -234,100 +282,155 @@ final class Router
     /**
      * Answers a request that matched no route.
      *
-     * Async SPA requests go to the app's App\Controllers\NotFound (Commands);
-     * anything else (or an app without that class) gets a 404/405 Response.
+     * - The path exists with other methods → 405 with Allow.
+     * - Async SPA request and the app has a not-found controller → its
+     *   commands with status 404 (a Response it returns is sent as is, which
+     *   is the way to keep answering 200).
+     * - Anything else → the 404 of ErrorResponder in the negotiated format.
      *
      * @param Request $request
-     * @return mixed
+     * @return Response
+     * @throws \Exception when the not-found controller returns invalid commands
      */
-    private function notFound(Request $request): mixed
+    private function notFound(Request $request): Response
     {
         $allowed = $this->allowedMethods((string) $request->uri->path);
         if ($allowed !== []) {
-            return $this->errorResponse($request, 405)->header('Allow', implode(', ', $allowed));
+            return ErrorResponder::respond(new MethodNotAllowedHttpException($allowed), $request);
         }
 
-        $notFound = self::NOT_FOUND_CONTROLLER;
-        if ($request->isAsync() && class_exists($notFound)) {
-            $obj = new $notFound();
-            return $obj();
-        }
-
-        return $this->errorResponse($request, 404);
-    }
-
-    /**
-     * Builds a JSON or text error Response depending on what the client accepts.
-     *
-     * @param Request $request
-     * @param int $status
-     * @return Response
-     */
-    private function errorResponse(Request $request, int $status): Response
-    {
-        if ($request->wantsJson() || $request->isAsync()) {
-            return Response::error($status, requestId: $request->id());
-        }
-        return Response::text(\Exhaust\Exceptions\HttpException::reason($status), $status);
-    }
-
-    /**
-     * Checks that no two configured routes with the same method and segment count are
-     * ambiguous, i.e. indistinguishable from each other by their literal (non-param)
-     * segments. Without this, matching would silently resolve the ambiguity by
-     * returning whichever route comes first in PHP's array iteration order.
-     *
-     * @throws \Exception
-     * @return void returns normally when there is no ambiguity
-     */
-    private function checkForAmbiguousRoutes(): void
-    {
-        foreach($this->routes as $method => $routesForMethod){
-            $routeNames = array_keys($routesForMethod);
-
-            foreach($routeNames as $i => $routeNameA){
-                $segmentsA = $this->getRouteSegments(trim($routesForMethod[$routeNameA]['path'], '/'));
-
-                for($j = $i + 1; $j < count($routeNames); $j++){
-                    $routeNameB = $routeNames[$j];
-                    $segmentsB = $this->getRouteSegments(trim($routesForMethod[$routeNameB]['path'], '/'));
-
-                    if(count($segmentsA) !== count($segmentsB)) continue;
-
-                    ## routes are distinguishable if there is at least one position where both
-                    ## have a literal (non-param) segment and those literals differ
-                    $distinguishable = false;
-                    foreach($segmentsA as $index => $segmentA){
-                        $segmentB = $segmentsB[$index];
-                        $isParamA = StringTool::isWrappedBetween(haystack: $segmentA, firstChar: '{', finalChar: '}');
-                        $isParamB = StringTool::isWrappedBetween(haystack: $segmentB, firstChar: '{', finalChar: '}');
-
-                        if(!$isParamA && !$isParamB && $segmentA !== $segmentB){
-                            $distinguishable = true;
-                            break;
-                        }
-                    }
-
-                    if(!$distinguishable){
-                        throw new \Exception("Las rutas '{$routeNameA}' y '{$routeNameB}' (metodo {$method}) son ambiguas: tienen la misma cantidad de segmentos y no se pueden distinguir por ningun segmento literal");
-                    }
-                }
+        $headless = (bool) config('headless', false);
+        $notFound = $this->notFoundController;
+        if ($notFound !== null && ContentNegotiator::for($request, $headless) === ResponseFormat::Commands && class_exists($notFound)) {
+            $result = (new $notFound())();
+            if ($result instanceof Response) {
+                return $result;
+            }
+            if (is_array($result)) {
+                // root object ({} for no commands) and invalid UTF-8 replaced, as engeen.js always got in 1.1
+                return Response::json((object) Commands::validateCommands($result), 404, [], JSON_INVALID_UTF8_SUBSTITUTE);
             }
         }
+
+        return ErrorResponder::respond(new NotFoundHttpException(), $request);
     }
 
     /**
-     * Returns the segments of a path without leading/trailing slashes
+     * Normalizes and stores a route, adding it at the end of its index bucket.
      *
-     * @param string $uri_route
-     * @return array<int, string>
+     * @param string $method
+     * @param string $name
+     * @param array<string, mixed> $route
+     * @return array{name: string, literals: array<int, string>, params: array<int, string>, literalCount: int} the index entry
      */
-    private function getRouteSegments(string $uri_route): array
+    private function store(string $method, string $name, array $route): array
     {
-        if($uri_route == "" || $uri_route == "/"){
-            return [];
+        $route['name'] = $name;
+        $route['type'] ??= 'spa';
+        $route['pipeline'] ??= [];
+        $route['function'] ??= null;
+        $route['session'] ??= null;
+        $this->routes[$method][$name] = $route;
+        $this->paths[$method][self::normalize((string) $route['path'])] = $name;
+
+        $entry = ['name' => $name, 'literals' => [], 'params' => [], 'literalCount' => 0];
+        foreach (AmbiguityDetector::segments((string) $route['path']) as $position => $segment) {
+            if (AmbiguityDetector::isParam($segment)) {
+                $entry['params'][$position] = trim($segment, '{}');
+            } else {
+                $entry['literals'][$position] = $segment;
+            }
+        }
+        $entry['literalCount'] = count($entry['literals']);
+        $this->index[$method][count($entry['literals']) + count($entry['params'])][] = $entry;
+        return $entry;
+    }
+
+    /**
+     * Drops a route from the routes, the index and the path list.
+     *
+     * @param string $method
+     * @param string $name
+     * @return void nothing changes when the route does not exist
+     */
+    private function remove(string $method, string $name): void
+    {
+        $route = $this->routes[$method][$name] ?? null;
+        if ($route === null) {
+            return;
         }
 
-        return explode("/", $uri_route);
+        unset($this->routes[$method][$name], $this->paths[$method][self::normalize((string) $route['path'])]);
+        $count = count(AmbiguityDetector::segments((string) $route['path']));
+        $this->index[$method][$count] = array_values(array_filter(
+            $this->index[$method][$count] ?? [],
+            static fn (array $entry): bool => $entry['name'] !== $name
+        ));
+    }
+
+    /**
+     * Checks one index entry against the request segments.
+     *
+     * @param array{literals: array<int, string>, params: array<int, string>} $entry
+     * @param array<int, string> $requestSegments
+     * @return array<string, string>|null params (name => decoded value), null when it does not match
+     */
+    private static function matchEntry(array $entry, array $requestSegments): ?array
+    {
+        foreach ($entry['literals'] as $position => $literal) {
+            if ($requestSegments[$position] !== $literal) {
+                return null;
+            }
+        }
+
+        $params = [];
+        foreach ($entry['params'] as $position => $name) {
+            $params[$name] = rawurldecode($requestSegments[$position]);
+        }
+        return $params;
+    }
+
+    /**
+     * Sorts a bucket by literal count, keeping declaration order on ties.
+     *
+     * @param array<int, array{literalCount: int}> $bucket
+     * @return array<int, array{literalCount: int}>
+     */
+    private static function sortByLiterals(array $bucket): array
+    {
+        // usort is stable since PHP 8.0, which is what keeps "first declared wins" on ties
+        usort($bucket, static fn (array $a, array $b): int => $b['literalCount'] <=> $a['literalCount']);
+        return $bucket;
+    }
+
+    /**
+     * Inserts an entry after the entries with the same or more literals.
+     *
+     * @param array<int, array{literalCount: int}> $bucket sorted bucket
+     * @param array{literalCount: int} $entry
+     * @return array<int, array{literalCount: int}>
+     */
+    private static function insertSorted(array $bucket, array $entry): array
+    {
+        $position = count($bucket);
+        foreach ($bucket as $i => $existing) {
+            if ($existing['literalCount'] < $entry['literalCount']) {
+                $position = $i;
+                break;
+            }
+        }
+        array_splice($bucket, $position, 0, [$entry]);
+        return $bucket;
+    }
+
+    /**
+     * Normalizes a path for duplicate detection.
+     *
+     * @param string $path
+     * @return string e.g. 'users/{id}'
+     */
+    private static function normalize(string $path): string
+    {
+        return trim($path, '/');
     }
 }

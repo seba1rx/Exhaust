@@ -13,6 +13,9 @@
 
 declare(strict_types=1);
 
+// the app root for Exhaust\Support\Paths (the CLI has no DOCUMENT_ROOT to guess it from)
+defined('APP_ROOT') || define('APP_ROOT', dirname(__DIR__));
+
 require __DIR__ . '/../bootstrap.php';
 
 exit(Exhaust\Console\Kernel::fromConfig(__DIR__ . '/../config/console.php')->run());

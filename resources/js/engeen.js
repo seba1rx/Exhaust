@@ -114,14 +114,28 @@ const Engeen = {
                 body = JSON.stringify(arg.payload ?? {});
             }
 
+            let res = null;
             try {
-                const res  = await fetch(url, { method, headers, body });
-                const data = await res.json();
-                if (d) Engeen.console.debug('response received', data);
-                Engeen.executeCommands(data);
+                res = await fetch(url, { method, headers, body });
             } catch (e) {
                 Engeen.console.error('Request failed', e.message);
-                Engeen.terminateDialog();
+                Engeen.request.onError(0, null);
+            }
+
+            if (res !== null) {
+                // error pages (HTML/text) and empty bodies are not JSON
+                let data = null;
+                try { data = await res.json(); } catch { data = null; }
+                if (d) Engeen.console.debug(`response received (${res.status})`, data);
+
+                // 4xx/5xx answers of the framework carry commands (log + dialog): run them
+                if (Engeen.hasCommands(data)) {
+                    Engeen.executeCommands(data);
+                } else if (!res.ok || data === null) {
+                    Engeen.request.onError(res.status, data);
+                } else {
+                    Engeen.executeCommands(data);
+                }
             }
 
             if (typeof arg.done_script !== 'undefined') {
@@ -129,6 +143,38 @@ const Engeen = {
                 try { eval(arg.done_script); } catch (e) { Engeen.console.error(e.message, e.stack); }
             }
         },
+
+        /**
+         * Called when a request fails without commands to run: network error
+         * (status 0), a non-JSON answer, or a 4xx/5xx without commands.
+         * Override it to customize: Engeen.request.onError = (status, data) => { ... };
+         *
+         * @param {number} status HTTP status, 0 for network errors
+         * @param {Object|null} data decoded JSON body, null when not JSON
+         */
+        onError: (status, data) => {
+            const text = data?.error ?? 'The request could not be completed';
+            // a 2xx only lands here when its body is not JSON: "Error 200" would read as nonsense
+            const title = status === 0 ? 'Network error'
+                : (status >= 200 && status < 300 ? 'Unexpected response' : `Error ${status}`);
+            if (!Engeen._dialogDriver) {
+                Engeen.console.error(title, text);
+                Engeen.terminateDialog();
+                return;
+            }
+            Engeen._dialogDriver.dialog({ type: 'error', title: title, text: text });
+        },
+    },
+
+    /**
+     * Tells whether a response body holds at least one Engeen command.
+     * @param {*} obj decoded JSON body
+     * @returns {boolean}
+     */
+    hasCommands: (obj) => {
+        if (obj === null || typeof obj !== 'object' || Array.isArray(obj)) return false;
+        return ['html', 'script', 'console_log', 'log', 'dialog', 'toast', 'assignValue']
+            .some((key) => typeof obj[key] !== 'undefined');
     },
 
     /**

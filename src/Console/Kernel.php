@@ -15,6 +15,9 @@ use Exhaust\Console\Commands\QueueForgetCommand;
 use Exhaust\Console\Commands\QueueRetryCommand;
 use Exhaust\Console\Commands\QueueTableCommand;
 use Exhaust\Console\Commands\QueueWorkCommand;
+use Exhaust\Console\Commands\RouteCacheCommand;
+use Exhaust\Console\Commands\RouteCheckCommand;
+use Exhaust\Console\Commands\RouteClearCommand;
 use Exhaust\Console\Commands\RouteListCommand;
 use Exhaust\Console\Commands\ScheduleListCommand;
 use Exhaust\Console\Commands\ScheduleRunCommand;
@@ -60,6 +63,18 @@ class Kernel
     private array $scheduleDefinitions = [];
 
     /**
+     * fnmatch() patterns of built-in commands withDefaults() must skip
+     * @var array<int, string>
+     */
+    private array $disabled = [];
+
+    /**
+     * Whether withDefaults() already ran
+     * @var bool
+     */
+    private bool $defaultsLoaded = false;
+
+    /**
      * @param string $name shown in the command list
      * @param string $version
      */
@@ -72,7 +87,9 @@ class Kernel
 
     /**
      * Builds a kernel with the built-in commands plus the app's config/console.php
-     * ('commands' => [...], 'schedule' => fn (Schedule $s) => ...).
+     * ('disable' => ['migrate*'], 'commands' => [...], 'schedule' => fn (Schedule $s) => ...).
+     *
+     * An app command with the name of a built-in one replaces it.
      *
      * @param string|null $configFile path of the console config; missing file = defaults only
      * @return static
@@ -80,15 +97,16 @@ class Kernel
      */
     public static function fromConfig(?string $configFile = null): static
     {
-        $kernel = (new static())->withDefaults();
+        $kernel = new static();
         if ($configFile === null || !is_file($configFile)) {
-            return $kernel;
+            return $kernel->withDefaults();
         }
 
         $config = require $configFile;
         if (!is_array($config)) {
             throw new \UnexpectedValueException("{$configFile} must return an array");
         }
+        $kernel->disable(...array_values((array) ($config['disable'] ?? [])))->withDefaults();
         foreach ($config['commands'] ?? [] as $command) {
             $kernel->add($command);
         }
@@ -99,27 +117,65 @@ class Kernel
     }
 
     /**
-     * Registers the built-in commands (queue, schedule, migrate, make, route, config, tenancy).
+     * Keeps built-in commands out of withDefaults(), e.g. for an app that
+     * manages its schema with another tool.
+     *
+     *   $kernel->disable('migrate', 'migrate:*', 'make:migration', 'db:seed')->withDefaults();
+     *
+     * @param string ...$patterns fnmatch() patterns matched against command names
+     * @return static
+     * @throws \LogicException when withDefaults() already ran
+     */
+    public function disable(string ...$patterns): static
+    {
+        if ($this->defaultsLoaded) {
+            throw new \LogicException('Kernel::disable() must be called before withDefaults()');
+        }
+        array_push($this->disabled, ...$patterns);
+        return $this;
+    }
+
+    /**
+     * Registers the built-in commands (queue, schedule, migrate, make, route, config, tenancy),
+     * except the ones matched by disable().
      *
      * @return static
      */
     public function withDefaults(): static
     {
+        $this->defaultsLoaded = true;
         foreach ([
             QueueWorkCommand::class, QueueFailedCommand::class, QueueRetryCommand::class,
             QueueForgetCommand::class, QueueFlushCommand::class, QueueTableCommand::class,
             ScheduleRunCommand::class, ScheduleListCommand::class, ScheduleWorkCommand::class,
             MigrateCommand::class, MigrateStatusCommand::class, MigrateRollbackCommand::class,
-            MakeMigrationCommand::class, SeedCommand::class, RouteListCommand::class,
+            MakeMigrationCommand::class, SeedCommand::class,
+            RouteListCommand::class, RouteCheckCommand::class, RouteCacheCommand::class, RouteClearCommand::class,
             TenancyAuditCommand::class,
             ConfigCacheCommand::class, ConfigClearCommand::class,
         ] as $class) {
-            $this->add($class);
+            $this->addDefault(new $class());
         }
         foreach (MakeCommand::kinds() as $kind) {
-            $this->add(new MakeCommand($kind));
+            $this->addDefault(new MakeCommand($kind));
         }
         return $this;
+    }
+
+    /**
+     * Registers a built-in command unless a disable() pattern matches its name.
+     *
+     * @param Command $command
+     * @return void the command is registered or skipped
+     */
+    private function addDefault(Command $command): void
+    {
+        foreach ($this->disabled as $pattern) {
+            if (fnmatch($pattern, $command->name())) {
+                return;
+            }
+        }
+        $this->add($command);
     }
 
     /**

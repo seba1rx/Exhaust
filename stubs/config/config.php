@@ -26,14 +26,57 @@ return [
      * Exception and Error
      */
     "exception" => [
-        "show_detail" => true,
+        /**
+         * true only in development: shows the message of unexpected errors
+         * (internal messages) in the SPA error dialog and in the HTML
+         * curtains. api/raw clients only see it with debug.backend.
+         */
+        "show_detail" => false,
+        /**
+         * Adds the stack trace to the error log (and, with debug.backend, to
+         * the error body).
+         */
         "show_trace" => true,
+        /**
+         * Error dialog of async SPA requests. Placeholders: {status},
+         * {reason}, {message}. text null = '{message}', or "Contact the
+         * system manager or try again" for a hidden server error.
+         */
+        "dialog" => [
+            "title" => "{reason}",
+            "text" => null,
+        ],
+    ],
+    /**
+     * Routing
+     */
+    "routing" => [
+        /**
+         * Checks for ambiguous routes on every request (a few ms with
+         * hundreds of routes). null follows debug.backend. Run
+         * `php bin/engeen route:check` in CI and `route:cache` on deploy.
+         */
+        "check_ambiguity" => null,
+        /**
+         * Invokable controller answering async SPA requests to unknown
+         * paths; its commands are sent with status 404 (return a Response
+         * to choose another status). null answers with the default 404 dialog.
+         */
+        "not_found_controller" => "App\\Controllers\\NotFound",
     ],
     /**
      * Session configuration
      */
     "session" => [
         'sessionLifetime' => 1800,
+        /**
+         * Session mode of routes that do not set one ('write' or 'readonly').
+         * readonly releases the session lock before the controller, so
+         * parallel requests of one user do not wait for each other, but what
+         * the controller writes to $_SESSION is discarded unless it uses
+         * app()->sessionManager->write(fn () => ...). See Route::readOnlySession().
+         */
+        'default_mode' => 'write',
     ],
     "request" => [
         /**
@@ -45,6 +88,20 @@ return [
         "ignore" => [
             "assets"
         ],
+        /**
+         * 1.0 compatibility: JSON nulls in the payload become '' (1.1+ keeps
+         * null). Temporary, removed in 2.0; logs a deprecation in debug.
+         */
+        "legacy_null_as_empty_string" => false,
+    ],
+    /**
+     * Maintenance / construction curtains (App::enMantencion(), enConstruccion())
+     */
+    "maintenance" => [
+        /**
+         * Seconds sent in Retry-After with the 503, null to omit it.
+         */
+        "retry_after" => null,
     ],
     /**
      * Access restriction

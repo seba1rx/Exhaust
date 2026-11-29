@@ -5,22 +5,28 @@ namespace Exhaust;
 use Exhaust\Patterns\Singleton;
 use Exhaust\Tools\StringTool;
 use Exhaust\Tools\MinifyTool;
-use Exhaust\Tools\CastingTool;
 use Exhaust\Facades\Templating\SmartyFacade;
 use Exhaust\Facades\Templating\TwigFacade;
 use Exhaust\Facades\Templating\PistonFacade;
 use Exhaust\Facades\Templating\PlatesFacade;
 use Exhaust\Facades\Templating\BladeFacade;
 use Exhaust\Exceptions\LogicException;
+use Exhaust\Routing\RouteCache;
 use Exhaust\Routing\Router;
 use Exhaust\Request\Request;
 use Exhaust\Response\Commands;
 use Exhaust\DB\DBConnection\DatabaseHandler;
-use Exhaust\Exceptions\ExceptionRenderer;
+use Exhaust\Exceptions\ErrorOptions;
+use Exhaust\Exceptions\ErrorResponder;
+use Exhaust\Exceptions\ForbiddenHttpException;
+use Exhaust\Http\ContentNegotiator;
+use Exhaust\Http\ResponseFormat;
 use Exhaust\Health\Health;
 use Exhaust\Response\Response;
 use Exhaust\Support\Paths;
 use Exhaust\Logging\LogContext;
+use Exhaust\Logging\Log;
+use Exhaust\Contracts\ReleasableSessionBlueprint;
 
 final class App extends Singleton
 {
@@ -73,12 +79,6 @@ final class App extends Singleton
     public $router;
 
     /**
-     * Holds the commands that will be sent to the frontend to be executed
-     * @var object
-     */
-    private $validatedCommands;
-
-    /**
      * Will hold the database link
      *
      * @var \Exhaust\DB\DBConnection\DatabaseHandler
@@ -100,16 +100,11 @@ final class App extends Singleton
         $this->request = new Request();
         LogContext::set('request_id', $this->request->id());
 
-        ## prepare empty commands
-        $this->validatedCommands = new \stdClass;
-
         ## DB link
         $this->dbLink = new DatabaseHandler();
 
         ## router (requires the routes defined for this app)
-        $routes = require Paths::config('routes.php');
-        $this->router = new Router(routes: $routes);
-        Health::registerRoutes($this->router, $this->conf->health ?? null);
+        $this->router = $this->loadRouter();
 
         ## template engine (skipped in headless / API-only apps)
         if (!$this->isHeadless()) {
@@ -117,6 +112,55 @@ final class App extends Singleton
             $this->templateExhaust = $this->getTemplateExhaustInstance();
             $this->templateExhaust->addGlobal(name: 'DEBUG_FRONTEND', value: DEBUG_FRONTEND);
         }
+    }
+
+    /**
+     * Builds the router from the route cache (route:cache) while it is fresh,
+     * or from config/routes.php.
+     *
+     * A cached route file was already checked by route:cache, so the
+     * ambiguity check only runs on routes.php.
+     *
+     * @return Router with the built-in health routes and the not-found controller
+     * @throws \Exhaust\Routing\AmbiguousRoutesException when routes.php is ambiguous and the check is on
+     */
+    private function loadRouter(): Router
+    {
+        $cached = RouteCache::read(Paths::storage('cache/routes.php'));
+        $routes = $cached ?? require Paths::config('routes.php');
+
+        $router = new Router(routes: $routes, checkAmbiguity: $cached === null && $this->shouldCheckRoutes());
+        $router->setNotFoundController($this->notFoundController());
+        Health::registerRoutes($router, $this->conf->health ?? null);
+        return $router;
+    }
+
+    /**
+     * Tells whether the router must check for ambiguous routes on every request.
+     *
+     * The check costs a few milliseconds per request, so it follows
+     * debug.backend unless routing.check_ambiguity says otherwise; production
+     * relies on `route:check` in CI.
+     *
+     * @return bool
+     */
+    private function shouldCheckRoutes(): bool
+    {
+        return (bool) ($this->conf->routing->check_ambiguity ?? $this->conf->debug->backend ?? false);
+    }
+
+    /**
+     * Returns the controller that answers unmatched async SPA requests.
+     *
+     * @return string|null routing.not_found_controller (an explicit null disables it), or the default class
+     */
+    private function notFoundController(): ?string
+    {
+        $routing = $this->conf->routing ?? null;
+        if (is_object($routing) && property_exists($routing, 'not_found_controller')) {
+            return $routing->not_found_controller;
+        }
+        return Router::DEFAULT_NOT_FOUND_CONTROLLER;
     }
 
     /**
@@ -270,146 +314,179 @@ final class App extends Singleton
     }
 
     /**
-     * Loads the html "maintainance" courtain
-     * @return void
-     */
-    public function enMantencion(): void
-    {
-        $request = new Request();
-        $this->request = $request;
-
-        $html = $this->render(CURTAINS."/maintainance.html");
-
-        if($this->conf->template_engine->configuration->shouldMinifyOutput){
-            $html = MinifyTool::html($html);
-        }
-
-        Commands::echo(html: $html);
-        $commands = Commands::all();
-        Commands::validateCommands($commands);
-        $this->validatedCommands = CastingTool::arrayToObject($commands);
-
-        $this->sendResponse();
-    }
-
-     /**
-     * Loads the html "under construction" courtain
-     * @return void
-     */
-    public function enConstruccion(): void
-    {
-        $request = new Request();
-        $this->request = $request;
-
-        $html = $this->render(CURTAINS."/construction.html");
-
-        if($this->conf->template_engine->configuration->shouldMinifyOutput){
-            $html = MinifyTool::html($html);
-        }
-
-        Commands::echo(html: $html);
-        $commands = Commands::all();
-        Commands::validateCommands($commands);
-        $this->validatedCommands = CastingTool::arrayToObject($commands);
-
-        $this->sendResponse();
-    }
-
-     /**
-     * This is the main app function, this method does the following:
-     * + handles the request
-     * + routes the request to the controller
-     * + sends the response back to the client
+     * Answers the request with the "under maintenance" page: status 503 and Retry-After.
      *
-     * api/raw routes (and every route in headless mode) skip the SPA flow:
-     * they reach the controller whatever the headers, and its Response is sent.
-     *
+     * @param int|null $retryAfter seconds for Retry-After; null reads maintenance.retry_after
      * @return void the response is written to the output
+     */
+    public function enMantencion(?int $retryAfter = null): void
+    {
+        $this->sendUnavailable(fn (): Response => $this->maintenanceResponse($retryAfter));
+    }
+
+    /**
+     * Answers the request with the "under construction" page: status 503 and Retry-After.
+     *
+     * @param int|null $retryAfter seconds for Retry-After; null reads maintenance.retry_after
+     * @return void the response is written to the output
+     */
+    public function enConstruccion(?int $retryAfter = null): void
+    {
+        $this->sendUnavailable(fn (): Response => $this->constructionResponse($retryAfter));
+    }
+
+    /**
+     * Builds the "under maintenance" answer without sending it (see enMantencion()).
+     *
+     * Browsers get the CURTAINS/maintainance.html template; async, JSON and
+     * other clients get the 503 error in their format.
+     *
+     * @param int|null $retryAfter seconds for Retry-After; null reads maintenance.retry_after
+     * @return Response
+     * @throws LogicException when the curtain must be rendered and there is no template engine
+     */
+    public function maintenanceResponse(?int $retryAfter = null): Response
+    {
+        return $this->unavailableResponse('maintainance.html', 'Under maintenance', $retryAfter);
+    }
+
+    /**
+     * Builds the "under construction" answer without sending it (see enConstruccion()).
+     *
+     * @param int|null $retryAfter seconds for Retry-After; null reads maintenance.retry_after
+     * @return Response
+     * @throws LogicException when the curtain must be rendered and there is no template engine
+     */
+    public function constructionResponse(?int $retryAfter = null): Response
+    {
+        return $this->unavailableResponse('construction.html', 'Under construction', $retryAfter);
+    }
+
+    /**
+     * Builds a 503 answer: the curtain template for browsers, the negotiated error otherwise.
+     *
+     * @param string $curtain file inside CURTAINS
+     * @param string $message client-safe message for non-HTML formats
+     * @param int|null $retryAfter seconds for Retry-After; null reads maintenance.retry_after
+     * @return Response
+     * @throws LogicException when the curtain must be rendered and there is no template engine
+     */
+    private function unavailableResponse(string $curtain, string $message, ?int $retryAfter): Response
+    {
+        $this->request ??= new Request();
+        $configured = $this->conf->maintenance->retry_after ?? null;
+        $retryAfter ??= $configured === null ? null : (int) $configured;
+        $options = $this->errorOptions();
+        $headers = $retryAfter === null ? [] : ['Retry-After' => (string) $retryAfter];
+
+        // forStatus() and not respond(): a planned 503 is not a server error worth reporting on every request
+        if (ContentNegotiator::for($this->request, $options->headless) !== ResponseFormat::Html) {
+            return ErrorResponder::forStatus(503, $this->request, $message, $headers, $options);
+        }
+
+        return $this->sendHTTPResponse($this->render(CURTAINS . '/' . $curtain), 503)->withHeaders($headers);
+    }
+
+    /**
+     * Sends a 503 answer, or the error raised while building it.
+     *
+     * @param callable(): Response $build
+     * @return void the response is written to the output
+     */
+    private function sendUnavailable(callable $build): void
+    {
+        try {
+            $response = $build();
+        } catch (\Throwable $e) {
+            $response = $this->errorResponse($e);
+        }
+        $response->send(withBody: !$this->isHeadRequest());
+    }
+
+    /**
+     * This is the main app function: handles the request and sends the response.
+     *
+     * @return void the response is written to the output (without body for HEAD)
      */
     public function run(): void
     {
-        if(!$this->request->shouldBeIgnored){
+        $this->handle()->send(withBody: !$this->isHeadRequest());
+        $this->warnAboutDiscardedSessionWrites();
+    }
 
-            ## the route is matched first so errors below know the route type
-            $route = $this->router->match($this->request->getRequestMethod(), (string) $this->request->uri->path);
-            $this->request->route = $route;
-            $this->request->routeParams = $route['params'] ?? [];
+    /**
+     * Handles the current request and returns its Response without sending it.
+     *
+     * Every outcome is a Response with an explicit status, so a status set
+     * earlier with http_response_code() never leaks into the answer. Errors
+     * become the ErrorResponder answer in the negotiated format (see the
+     * status table in the README). Paths of request.ignore answer 404.
+     *
+     * @return Response
+     */
+    public function handle(): Response
+    {
+        if ($this->request->shouldBeIgnored) {
+            return ErrorResponder::forStatus(404, $this->request, options: $this->errorOptions());
+        }
 
-            ## validates remote address is allowed
-            $this->validateRemoteAddress();
-
-            ## if app uses jwt token then tries to validate it
-            $this->validateJwtToken();
-
-            $isDirect = $this->isHeadless()
-                || ($route !== null && $this->request->isApiRoute())
-                // nothing to render for a webhook/JSON client hitting an unknown path: answer 404/405
-                || ($route === null && $this->request->isNavigation()
-                    && (!in_array($this->request->getRequestMethod(), ['GET', 'HEAD'], true) || $this->request->wantsJson()));
-
-            if ($isDirect) {
-                $this->dispatchDirect();
-                return;
-            }
-
-            $commands = [];
-            if($this->request->isAsync()){
-
-                // routes the action to the controller
-                $commands = $this->router->direct();
-                if (!is_array($commands)) {
-                    self::toResponse($commands)->send();
-                    return;
-                }
-            }elseif($this->request->isNavigation()){
-
-                // echoes to the front controller
-                $main = $this->conf->template_engine->default->main;
-                // $main = "/landing_page/landing.html.twig";
-                $html = $this->render($main);
-                Commands::echo($html);
-                $commands = Commands::all();
-
-            }else{
-                throw new LogicException("Tipo de request no identificado");
-            }
-
-            // validates the commands
-            Commands::validateCommands($commands);
-            $this->validatedCommands = CastingTool::arrayToObject($commands);
-
-            // delegate the  to the method depending on the type of request
-            $this->sendResponse();
+        try {
+            return $this->dispatchRequest();
+        } catch (\Throwable $e) {
+            return $this->errorResponse($e);
         }
     }
 
     /**
-     * Dispatches the request straight to its controller and sends the result.
+     * Routes the request and turns the result into a Response.
      *
-     * Errors on api/raw routes become JSON/text error responses here, so the
-     * status code is right even before the global handler runs.
+     * - api/raw routes, headless mode, and non-navigation clients hitting an
+     *   unknown path are dispatched straight to the controller (or 404/405).
+     * - async SPA requests get the controller's commands as JSON.
+     * - browser navigation gets the main template (also for unknown GET paths,
+     *   so SPA deep links load the app).
      *
-     * @return void the response is written to the output
-     * @throws \Throwable errors of non-api routes are rethrown to the global handler
+     * @return Response
+     * @throws \Throwable whatever the validators, middlewares or controller throw
      */
-    private function dispatchDirect(): void
+    private function dispatchRequest(): Response
     {
-        try {
-            $result = $this->router->dispatch($this->request);
-        } catch (\Throwable $e) {
-            if (!$this->request->isApiRoute() && !$this->isHeadless()) {
-                throw $e;
-            }
-            ExceptionRenderer::render(
-                $e,
-                $this->request,
-                (bool) ($this->conf->debug->backend ?? false),
-                (bool) ($this->conf->exception->show_trace ?? false)
-            )->send();
-            return;
-        }
+        ## the route is matched first so errors below know the route type
+        $route = $this->router->match($this->request->getRequestMethod(), (string) $this->request->uri->path);
+        $this->request->route = $route;
+        $this->request->routeParams = $route['params'] ?? [];
 
-        self::toResponse($result)->send();
+        ## validates remote address is allowed
+        $this->validateRemoteAddress();
+
+        ## if app uses jwt token then tries to validate it
+        $this->validateJwtToken();
+
+        ## read-only routes release the session lock before the controller
+        $this->applySessionMode($route);
+
+        if ($this->isDirect($route)) {
+            return self::toResponse($this->router->dispatch($this->request));
+        }
+        if ($this->request->isAsync()) {
+            return $this->sendXHRResponse($this->router->dispatch($this->request));
+        }
+        return $this->sendHTTPResponse($this->render($this->conf->template_engine->default->main));
+    }
+
+    /**
+     * Tells whether the request skips the SPA flow and goes straight to the controller.
+     *
+     * @param array<string, mixed>|null $route the matched route
+     * @return bool
+     */
+    private function isDirect(?array $route): bool
+    {
+        return $this->isHeadless()
+            || ($route !== null && $this->request->isApiRoute())
+            // nothing to render for a webhook/JSON client hitting an unknown path: answer 404/405
+            || ($route === null && $this->request->isNavigation()
+                && (!in_array($this->request->getRequestMethod(), ['GET', 'HEAD'], true) || $this->request->wantsJson()));
     }
 
     /**
@@ -431,61 +508,127 @@ final class App extends Singleton
     }
 
     /**
-     * Sends back the response to the client
-     * @return void the commands are echoed as HTML or JSON
+     * Builds the answer of an error with the app's error options.
+     *
+     * @param \Throwable $e
+     * @return Response
      */
-    private function sendResponse(): void
+    private function errorResponse(\Throwable $e): Response
     {
-        if($this->request->isNavigation()){
-            echo $this->sendHTTPResponse();
-        }elseif($this->request->isAsync()){
-            echo $this->sendXHRResponse();
-        }else{
-            throw new LogicException("El sistema no pudo construir una respuesta a la solicitud");
+        return ErrorResponder::respond($e, $this->request, $this->errorOptions());
+    }
+
+    /**
+     * Reads the error options from the configuration.
+     *
+     * @return ErrorOptions
+     */
+    private function errorOptions(): ErrorOptions
+    {
+        return ErrorOptions::fromConfig($this->conf ?? null);
+    }
+
+    /**
+     * Tells whether the request is a HEAD request (answered without body).
+     *
+     * @return bool
+     */
+    private function isHeadRequest(): bool
+    {
+        return $this->request->getRequestMethod() === 'HEAD';
+    }
+
+    /**
+     * Wraps a full HTML page.
+     *
+     * @param string $html
+     * @param int $status
+     * @return Response
+     */
+    private function sendHTTPResponse(string $html, int $status = 200): Response
+    {
+        return Response::html($html, $status)->header('Content-Type', 'text/html; charset=UTF-8');
+    }
+
+    /**
+     * Wraps the result of an async SPA controller.
+     *
+     * @param mixed $result Commands array, or a Response/string/null (see toResponse())
+     * @return Response
+     * @throws \Exception when the commands are not valid
+     */
+    private function sendXHRResponse(mixed $result): Response
+    {
+        if (!is_array($result)) {
+            return self::toResponse($result);
+        }
+        // root object ({} for no commands, e.g. an expired session) and invalid UTF-8 replaced instead of a 500
+        return Response::json((object) Commands::validateCommands($result), 200, [], JSON_INVALID_UTF8_SUBSTITUTE);
+    }
+
+    /**
+     * Returns the session mode of a route.
+     *
+     * @param array<string, mixed>|null $route the matched route, null when nothing matched
+     * @return string 'readonly' or 'write': the route's mode, else session.default_mode, else 'write' (unknown values count as 'write')
+     */
+    private function sessionModeFor(?array $route): string
+    {
+        $mode = $route['session'] ?? $this->conf->session->default_mode ?? 'write';
+        return $mode === 'readonly' ? 'readonly' : 'write';
+    }
+
+    /**
+     * Releases the session lock when the route is read-only, so parallel
+     * requests of the same user are not serialized by PHP's session file lock.
+     *
+     * @param array<string, mixed>|null $route the matched route
+     * @return void the session is released for read-only routes; nothing changes otherwise
+     */
+    private function applySessionMode(?array $route): void
+    {
+        if ($this->sessionManager instanceof ReleasableSessionBlueprint && $this->sessionModeFor($route) === 'readonly') {
+            $this->sessionManager->release();
         }
     }
 
     /**
-     * Returns the HTTP response as html string
-     * @return string
-     * @throws LogicException
+     * Warns in debug when a read-only route wrote to the session after it was
+     * released: those changes were silently discarded.
+     *
+     * @return void a warning is logged when that happened
      */
-    private function sendHTTPResponse(): string
+    private function warnAboutDiscardedSessionWrites(): void
     {
-        if(!isset($this->validatedCommands->echo)){
-            throw new LogicException("No se ha encontrado una respuesta en el comando echo");
-        }
-        header('Content-Type: text/html; charset=UTF-8');
-        return $this->validatedCommands->echo;
-    }
-
-    /**
-     * Returns the XHR response as a json string
-     * @return string
-     * @throws LogicException
-     */
-    private function sendXHRResponse(): string
-    {
-        if(empty($this->validatedCommands)){
-            throw new LogicException("No hay comandos preparados para ser ejecutados por el front end");
+        if (!($this->conf->debug->backend ?? false)
+            || !$this->sessionManager instanceof ReleasableSessionBlueprint
+            || !$this->sessionManager->modifiedWhileReleased()) {
+            return;
         }
 
-        header('Content-Type: application/json; charset=utf-8');
-        return json_encode($this->validatedCommands);
+        Log::warning('Session written after release on a readonly route; changes were discarded', [
+            'method' => $this->request->getRequestMethod(),
+            'path' => (string) $this->request->uri->path,
+            'route' => $this->request->route['path'] ?? null,
+            'hint' => 'wrap the write in app()->sessionManager->write(fn () => ...) or mark the route readOnlySession(false)',
+        ]);
     }
 
     /**
      * Validates if the remote request address is in the allowed remotes (see config.php access section)
      *
-     * @throws \Exception
-     * @return void
+     * @return void returns normally when the address is allowed (or the check is off)
+     * @throws ForbiddenHttpException 403 when the address is not allowed
      */
     private function validateRemoteAddress(): void
     {
         if($this->conf->access->validate_remote_request_address ?? false){
             $remoteIp = $this->request->getRemoteAddress();
             if(!in_array($remoteIp, (array)$this->conf->access->allowed_remote_request_addresses)){
-                throw new \Exception('El origen de su solicitud no tiene permitido el acceso a la app ('. $remoteIp .')');
+                // the address goes to the log, not to the client (only with debug, as a detail)
+                Log::warning('Remote address not allowed', ['ip' => $remoteIp, 'request_id' => $this->request->id()]);
+                $details = ($this->conf->debug->backend ?? false) ? ['remote_address' => $remoteIp] : [];
+                throw new ForbiddenHttpException('Forbidden', $details);
             }
         }
     }
