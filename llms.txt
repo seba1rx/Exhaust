@@ -2,7 +2,7 @@
 
 > Core of the Engeen PHP framework (Composer package `seba1rx/exhaust`). Two ways to answer a request: the SPA **commands pattern** (controllers queue commands such as html, dialog, script or log that `engeen.js` runs in the browser) and **api/raw routes** that return a `Response` object (webhooks, server-to-server clients). It also ships queues, a console, migrations, a scheduler, an HTTP client with OAuth2, multitenancy, encryption, JSON logging and testing helpers.
 
-PHP >= 8.4 · Namespace `Exhaust\` · PSR-4 from `src/` · Version 1.2.0 · This is a library: the consuming app has `bootstrap.php`, `config/`, `public/index.php`, `bin/engeen` and `App\` code.
+PHP >= 8.4 · Namespace `Exhaust\` · PSR-4 from `src/` · Version 1.2.1 · This is a library: the consuming app has `bootstrap.php`, `config/`, `public/index.php`, `bin/engeen` and `App\` code.
 
 Docs in the repo: `README.md` (usage), `CHANGELOG.md` (what changed in each version), `UPGRADE.md` (upgrade checklists), `stubs/` (files the app copies).
 
@@ -128,7 +128,7 @@ The app's NotFound controller is configurable with `Router::setNotFoundControlle
 - `write(fn () => ...)` reopens the session, runs the callback and releases it again.
 - `isReleased()` and `modifiedWhileReleased()`.
 
-On readonly routes the lock is released **before the route middlewares and the controller**, so parallel requests are no longer serialized. Writes to `$_SESSION` made after the release are lost (logged when debug is on); use `write()`. `createUserSession()` and `terminate()` reopen the session by themselves. The default mode is `session.default_mode = 'write'`. Recommended: `session.use_strict_mode=1`.
+On readonly routes the lock is released **before the route middlewares and the controller**, so parallel requests are no longer serialized. Writes to `$_SESSION` made after the release are lost (logged when debug is on); use `write()`. `createUserSession()` and `terminate()` reopen the session by themselves. The default mode is `session.default_mode = 'write'`. Recommended: `session.use_strict_mode=1`. Each request sends exactly one session cookie, with `HttpOnly` (needs `seba1rx/sessionadmin` ^3.0.2, where `createUserSession()` throws `SessionAdminException` if the id can not be replaced, and random id rotation is off).
 
 ---
 
@@ -189,7 +189,7 @@ Rules for interfaces in PHP 8.4: methods are always `public`, and properties onl
 - **`Piston::$globals`** must stay `private array $globals = []`.
 - **Old `engeen.js` copies** in an app's `public/` still work. Copy the new one to get `Engeen.request.onError(status, data)`, which shows a dialog for responses that are not 2xx or not JSON.
 - **jQuery clients:** SPA errors now come with their real 4xx/5xx status, so `.fail()` runs instead of `.done()`.
-- **Known issues (pending):** on login, `seba1rx/sessionadmin` sends the session cookie twice. `dialog` timer callbacks are rejected by `validateCommands()`. Both are listed in CHANGELOG 1.2.0 under Known issues.
+- **Known issues (pending):** `dialog` timer callbacks are rejected by `validateCommands()` (CHANGELOG 1.2.0, Known issues).
 
 ---
 

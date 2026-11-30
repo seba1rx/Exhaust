@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.2.1 (2026-11-30)
+
+### Security
+
+- Requires `seba1rx/sessionadmin` ^3.0.2, which fixes three flaws of 3.0.1 and earlier: the id a visitor had before logging in became authenticated (session fixation), a logout in a request that rotated the id left the user logged in, and ids replaced by a rotation stayed authenticated after logout. **Empty the session store when deploying**: upgrading does not invalidate sessions that are already authenticated.
+- `seba1rx/sessionadmin` 3.0.1: up to 3.0.0 every request of an existing session re-sent the session cookie with only `path=/`: no `HttpOnly`, no `Secure`, no `domain` (readable by JavaScript and sent over plain HTTP), and login (and logout, without `session.use_strict_mode`) sent two session cookies. Now each request sends exactly one, with `HttpOnly`, and `Secure` under HTTPS. This closes the first known issue of 1.2.0.
+
+### Changed — check when upgrading
+
+- `createUserSession()` throws `Seba1rx\SessionAdmin\Exceptions\SessionAdminException` when the id can not be replaced (e.g. output already sent) and does not log the user in; on a released session it throws `SessionReopenException`, as before. A session that was **already** authenticated (another user, or a password change) stays so: catch both exceptions, call `terminate()` and answer with a dialog.
+- Logout, expiry and hijacking detection end with a new guest id, also without `session.use_strict_mode`. Random id rotation is off by default.
+- The refreshed session cookie now has the same `domain` as PHP's. Browsers keep the old cookie (without `domain`) next to it until it expires (`session.sessionLifetime` after its last refresh), and may send it first. Expect some users to need to log in again right after the deploy.
+
+### Known issues
+
+- A request that carries the previous id and answers after a parallel login (or any `createUserSession()` call, e.g. after a password change) sends the old id back, and the browser loses the login. It affects slow read-only requests, late `write()` calls and requests queued behind the login. Do not fire parallel requests while logging in. The new session stays valid on the server.
+- With random rotation enabled (`$rotationChance` > 0, off by default), a `write()` in a read-only route that was requested with a rotated id sends the new id to the holder of the old one. Keep rotation off.
+
 ## 1.2.0 (2026-11-28)
 
 Built from what a real app (~330 routes, SPA on Engeen, file sessions, Apache + PHP 8.4 + opcache) reported after moving to 1.1. See [UPGRADE.md](UPGRADE.md) for the checklist.

@@ -37,7 +37,8 @@ Checklists for apps that consume `seba1rx/exhaust`. Details of each change are i
 
 - [ ] Mark routes that only read the session (dashboards, lists, polling) with `->readOnlySession()` or a `'session' => 'readonly'` group, so parallel requests of one user stop waiting for each other. Keep `session.default_mode` on `'write'` unless every route is audited.
 - [ ] The session is released before the route middlewares: a middleware that writes the session (rotating CSRF token, switching company) must use `app()->sessionManager->write()`, or its routes must stay `write`.
-- [ ] Check `session.use_strict_mode=1` in php.ini (production recommendation); without it a logout keeps the old session id.
+- [ ] Check `session.use_strict_mode=1` in php.ini (production recommendation).
+- [ ] 1.2.1, with `seba1rx/sessionadmin` 3.0.2: empty the session store on deploy (sessions already authenticated are not invalidated), and check every `createUserSession()` call, which can now throw `SessionAdminException`.
 - [ ] In those routes, writes to `$_SESSION` are discarded: wrap them in `app()->sessionManager->write(fn () => ...)`, or mark the route `readOnlySession(false)`. In debug, a discarded write is logged as a warning. Login and logout reopen the session by themselves.
 
 ### Payload, console, paths
