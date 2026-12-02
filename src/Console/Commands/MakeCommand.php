@@ -65,7 +65,7 @@ final class MakeCommand extends Command
         $parts = explode('/', $name);
         $class = array_pop($parts);
         $namespace = $baseNamespace . ($parts ? '\\' . implode('\\', $parts) : '');
-        $file = Paths::base('app/' . $dir . '/' . $name . '.php');
+        $file = Paths::base(Paths::appDir() . '/' . $dir . '/' . $name . '.php');
 
         if (is_file($file) && !$this->option('force')) {
             $this->error("{$file} already exists (use --force to overwrite).");

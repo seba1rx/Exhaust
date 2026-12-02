@@ -8,7 +8,7 @@ return [
          *
          * @see public/assets/js/Exhaust.js
          */
-        "frontend" => true,
+        "frontend" => false,
         /**
          * This var allows you to enable the inclusion of relevant data
          * in the response object related to the execution and handling
@@ -20,7 +20,7 @@ return [
          * if activated, the queries executed during the request
          * will be added to the response
          */
-        "database" => true,
+        "database" => false,
     ],
     /**
      * Exception and Error

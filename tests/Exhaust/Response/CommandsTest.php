@@ -154,7 +154,7 @@ final class CommandsTest extends TestCase
 
     public function test_to_response_rejects_invalid_commands(): void
     {
-        Commands::html('main', '');
+        Commands::dialog('nope', ['title' => 'x']);
 
         $this->expectException(\Exception::class);
         Commands::toResponse();
@@ -326,5 +326,28 @@ final class CommandsTest extends TestCase
                 $this->assertStringContainsString('includescript', $e->getMessage());
             }
         }
+    }
+
+    // --- 1.3: empty html, clear(), timer callback ---
+
+    public function test_html_accepts_empty_content_and_clear_empties(): void
+    {
+        Commands::html("a", "");
+        Commands::clear("b");
+        $this->assertSame(["a" => "", "b" => ""], Commands::all()["html"]);
+        $this->assertSame(Commands::all(), Commands::validateCommands(Commands::all()));
+    }
+
+    public function test_validate_rejects_non_string_html(): void
+    {
+        $this->expectException(\Exception::class);
+        Commands::validateCommands(["html" => ["a" => ["x"]]]);
+    }
+
+    public function test_dialog_with_timer_callback_validates(): void
+    {
+        $dialog = Commands::dialogBuilder(icon: "info", title: "T", timer: ["time" => 2000, "callback" => "go()"]);
+        Commands::dialog(type: "info", options: $dialog);
+        $this->assertSame(Commands::all(), Commands::validateCommands(Commands::all()));
     }
 }

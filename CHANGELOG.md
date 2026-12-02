@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `Commands::clear($nodeId)`, and `Commands::html($nodeId, '')` is accepted: emptying an element is legitimate (it used to throw).
+- `Request::input($key)` and `Request::rawString($key)`: a field exactly as sent, without the payload casting (passwords, codes: `"007"`, `"1.50"`, `"TRUE"`).
+- `Support\Paths::appDir()`: the directory of the app's `App\` namespace, read from its composer.json.
+
+### Fixed
+
+- `make:*` wrote into `app/` and `tenancy:audit` read `app/Models`, but the Engeen skeleton uses `App/`: both now follow the app's composer.json.
+- `validateCommands()` rejected every `dialog` with `timer.callback` (it checked an undefined variable).
+- A JSON body whose top level is a list (`[1,2]`) made `Request::toObject()` fail with a `TypeError` (500). A list is no longer merged into the payload as `0`, `1`... keys; read it with `json()`.
+- A legacy middleware that set `terminate_session` threw away the commands it had queued (dialog, redirect): they are now sent.
+- Stubs: `debug.frontend` and `debug.database` start off; `eloquent.php` registers an event dispatcher, without which Eloquent model events and observers never fire.
+
 ## 1.2.1 (2026-11-30)
 
 ### Security

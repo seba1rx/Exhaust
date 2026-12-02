@@ -17,8 +17,7 @@ final class TenancyAuditCommand extends Command
 {
     public string $signature = 'tenancy:audit [--path=] [--column=]';
     public string $description = 'Lists Eloquent models with a tenant column that are not tenant-scoped';
-    public array $help = ['--path' => 'Models directory (default app/Models)', '--column' => 'Tenant column (default empresa_id)'];
-    public array $defaults = ['path' => 'app/Models'];
+    public array $help = ['--path' => 'Models directory (default <App dir>/Models, from composer.json)', '--column' => 'Tenant column (default empresa_id)'];
 
     /**
      * {@inheritDoc}
@@ -29,7 +28,7 @@ final class TenancyAuditCommand extends Command
         $rows = [];
         $unsafe = 0;
 
-        foreach (self::modelClasses(Paths::base((string) $this->option('path'))) as $class) {
+        foreach (self::modelClasses(Paths::base((string) ($this->option('path') ?: Paths::appDir() . '/Models'))) as $class) {
             $model = new $class();
             $scoped = in_array(BelongsToTenant::class, self::traitsOf($class), true);
             try {

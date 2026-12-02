@@ -142,13 +142,24 @@ class Commands
      * Agrega al array de comandos un comando de asignacion de html a ser ejecutado por la instancia de js del cliente
      *
      * @param string $node_id - the id of the html element
-     * @param string $html_content - the text/html content to be assigned into the element
-     * @return void
+     * @param string $html_content - the text/html content to be assigned into the element ('' empties it)
+     * @return void the html command is queued for that element
      */
     public static function html(string $node_id, string $html_content): void
     {
         if(!isset(self::$commands["html"])) self::$commands["html"] = [];
         self::$commands['html'][$node_id] = $html_content;
+    }
+
+    /**
+     * Empties an element in the client (shortcut of html($nodeId, '')).
+     *
+     * @param string $node_id id of the html element
+     * @return void an html command with empty content is queued for that element
+     */
+    public static function clear(string $node_id): void
+    {
+        self::html($node_id, '');
     }
 
     /**
@@ -517,7 +528,8 @@ class Commands
                     if(empty($commandContent)) throw new \Exception("Comando '{$commandName}' tiene un array sin elementos y debe contener al menos un elemento ['node_id' => 'html content']");
 
                     foreach($commandContent as $node_id => $html){
-                        if(empty($html)) throw new \Exception("Comando '{$commandName}' contiene un elemento que no indica contenido html");
+                        // '' is legitimate: it empties the element
+                        if(!is_string($html)) throw new \Exception("Comando '{$commandName}' contiene un elemento cuyo contenido html no es texto");
                     }
                 }
                 if("log" == $commandName){
@@ -575,7 +587,7 @@ class Commands
                                                     throw new \Exception("Comando '{$commandName}' de tipo '{$dialog_type}' en item '{$conf_item}' debe indicar un entero positivo en unidades de miles");
                                                 break;
                                             case "callback":
-                                                if(empty($timer_properties))
+                                                if(empty($timer_conf))
                                                     throw new \Exception("Comando '{$commandName}' de tipo '{$dialog_type}' en item '{$conf_item}' key '{$timer_item}' está vacío");
                                                 break;
                                             default:

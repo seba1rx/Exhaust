@@ -339,7 +339,8 @@ class Request implements RequestBlueprint
             return;
         }
         $raw_body_data = json_decode($this->rawBody, true);
-        if (is_array($raw_body_data)) {
+        // a top-level JSON list has no field names: it stays available through json() only
+        if (is_array($raw_body_data) && !array_is_list($raw_body_data)) {
             foreach ($raw_body_data as $key => $value) {
                 $this->payload->$key = $this->castToDetectedType($value);
             }
@@ -477,6 +478,38 @@ class Request implements RequestBlueprint
         }
 
         return $data;
+    }
+
+    /**
+     * Returns a field as it was sent, without the payload casting: from the JSON body
+     * (decoded, keeping its JSON type) or, failing that, from the form/query variables.
+     *
+     * Use it for passwords, usernames and codes that must not turn "007" into 7,
+     * "1.50" into 1.5 or "TRUE" into true.
+     *
+     * @param string $key top-level field name
+     * @param mixed $default value when the field is missing
+     * @return mixed
+     */
+    public function input(string $key, mixed $default = null): mixed
+    {
+        $json = trim($this->rawBody) === '' ? null : json_decode($this->rawBody, true);
+        if (is_array($json) && !array_is_list($json) && array_key_exists($key, $json)) {
+            return $json[$key];
+        }
+        return array_key_exists($key, $this->requestVars) ? $this->requestVars[$key] : $default;
+    }
+
+    /**
+     * Returns a field as the exact string that was sent, or null when it is missing or not a string.
+     *
+     * @param string $key top-level field name
+     * @return string|null
+     */
+    public function rawString(string $key): ?string
+    {
+        $value = $this->input($key);
+        return is_string($value) ? $value : null;
     }
 
     /**
@@ -618,7 +651,9 @@ class Request implements RequestBlueprint
      */
     public function toObject(array|\stdClass $var): object
     {
-        return json_decode(json_encode($var));
+        $decoded = json_decode(json_encode($var));
+        // a list (or an empty array) decodes back to an array
+        return is_object($decoded) ? $decoded : (object) $decoded;
     }
 
     /**

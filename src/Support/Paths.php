@@ -71,6 +71,25 @@ final class Paths
     }
 
     /**
+     * Returns the directory of the app's `App\` namespace, relative to the app root.
+     *
+     * Read from the PSR-4 map of the app's composer.json (`"App\\": "App/"` in the Engeen
+     * skeleton); defaults to `app`.
+     *
+     * @return string e.g. 'App' or 'app', without slashes
+     */
+    public static function appDir(): string
+    {
+        $composer = self::base('composer.json');
+        $data = is_file($composer) ? json_decode((string) file_get_contents($composer), true) : null;
+        $dir = $data['autoload']['psr-4']['App\\'] ?? null;
+        if (is_string($dir) && trim($dir, '/') !== '') {
+            return trim($dir, '/');
+        }
+        return !is_dir(self::base('app')) && is_dir(self::base('App')) ? 'App' : 'app';
+    }
+
+    /**
      * Detects the app root when no override was set.
      *
      * @return string absolute path without trailing slash

@@ -273,7 +273,8 @@ final class Router
 
         ## the base Controller may decide not to continue (e.g. expired session)
         if (function_exists('app') && app()->terminate_session) {
-            return [];
+            // keep what the middleware queued (dialog, redirect script): an empty answer froze the client
+            return Commands::all();
         }
 
         return $obj->{$route['function']}(...$args);

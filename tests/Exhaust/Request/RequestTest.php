@@ -156,4 +156,30 @@ final class RequestTest extends TestCase
     {
         $this->assertNull(Request::create('GET', '/a')->getUriParam('missing'));
     }
+
+    // --- 1.3: list payloads, uncast input ---
+
+    public function test_top_level_json_list_is_not_merged_into_the_payload(): void
+    {
+        $request = Request::create("POST", "/x", [], "[1,2]");
+        $this->assertSame([], $request->payloadAsArray());
+        $this->assertSame([1, 2], $request->json());
+        $this->assertEquals(new \stdClass(), $request->toObject($request->payload));
+        $this->assertEquals((object) [1, 2], $request->toObject([1, 2]));
+    }
+
+    public function test_input_and_raw_string_keep_the_sent_value(): void
+    {
+        $request = Request::create("POST", "/x", [], ["password" => "123456", "price" => "1.50", "flag" => "TRUE", "n" => 5]);
+        $this->assertSame(123456, $request->payload->password);
+        $this->assertSame("123456", $request->rawString("password"));
+        $this->assertSame("1.50", $request->rawString("price"));
+        $this->assertSame("TRUE", $request->input("flag"));
+        $this->assertSame(5, $request->input("n"));
+        $this->assertNull($request->rawString("n"));
+        $this->assertSame("d", $request->input("missing", "d"));
+
+        $form = Request::create("POST", "/x?code=007");
+        $this->assertSame("007", $form->rawString("code"));
+    }
 }
