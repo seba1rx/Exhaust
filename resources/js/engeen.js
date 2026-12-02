@@ -18,6 +18,48 @@ const Engeen = {
     _dialogDriver: null,
 
     /**
+     * Key fragments whose values are masked in debug output (DEBUG_FRONTEND).
+     * Add your own: Engeen.redactKeys.push('rut');
+     * @type {string[]}
+     */
+    redactKeys: ['password', 'clave', 'secret', 'token', 'authorization', 'api_key', 'apikey', 'cookie', 'cvv', 'card'],
+
+    /**
+     * Returns a copy of a value with sensitive keys masked, for debug output only.
+     * @param {*} value
+     * @returns {*}
+     */
+    redact: (value) => {
+        if (Array.isArray(value)) return value.map(Engeen.redact);
+        if (value === null || typeof value !== 'object') return value;
+        const out = {};
+        for (const [key, item] of Object.entries(value)) {
+            const k = key.toLowerCase();
+            out[key] = Engeen.redactKeys.some((part) => k.includes(part)) ? '[REDACTED]' : Engeen.redact(item);
+        }
+        return out;
+    },
+
+    /**
+     * The CSRF token: set with Engeen.setCsrfToken() or read from <meta name="csrf-token">.
+     * @returns {string|null}
+     */
+    csrfToken: () => Engeen._csrfToken
+        ?? (typeof document !== 'undefined' ? document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') : null)
+        ?? null,
+
+    /** @type {string|null} */
+    _csrfToken: null,
+
+    /**
+     * Sets the CSRF token explicitly (e.g. after the server rotates it).
+     * @param {string|null} token
+     */
+    setCsrfToken: (token) => {
+        Engeen._csrfToken = token;
+    },
+
+    /**
      * Register a dialog/toast driver.
      * @param {Object} driver - must implement: dialog(), toast(), close(), loading()
      */
@@ -88,7 +130,7 @@ const Engeen = {
         send: async (arg, method = 'POST') => {
             const d = Boolean(typeof DEBUG_FRONTEND !== 'undefined' ? DEBUG_FRONTEND : false);
 
-            if (d) Engeen.console.debug(`sending ${method}`, arg.payload);
+            if (d) Engeen.console.debug(`sending ${method}`, Engeen.redact(arg.payload));
 
             if (typeof arg.showLoading !== 'undefined') {
                 const title = (arg.showLoading === '' || arg.showLoading === null || arg.showLoading === true)
@@ -103,6 +145,10 @@ const Engeen = {
             }
 
             const headers = { 'X-Requested-With': 'fetch' };
+            if (method !== 'GET') {
+                const csrf = Engeen.csrfToken();
+                if (csrf) headers['X-CSRF-Token'] = csrf;
+            }
             let url  = arg.url ?? '/';
             let body;
 
@@ -126,7 +172,7 @@ const Engeen = {
                 // error pages (HTML/text) and empty bodies are not JSON
                 let data = null;
                 try { data = await res.json(); } catch { data = null; }
-                if (d) Engeen.console.debug(`response received (${res.status})`, data);
+                if (d) Engeen.console.debug(`response received (${res.status})`, Engeen.redact(data));
 
                 // 4xx/5xx answers of the framework carry commands (log + dialog): run them
                 if (Engeen.hasCommands(data)) {
@@ -243,7 +289,7 @@ const Engeen = {
      */
     executeCommands: async (response) => {
         const d = Boolean(typeof DEBUG_FRONTEND !== 'undefined' ? DEBUG_FRONTEND : false);
-        if (d) Engeen.console.debug('handling response', response);
+        if (d) Engeen.console.debug('handling response', Engeen.redact(response));
 
         let commands = 0;
 

@@ -8,6 +8,7 @@ use Exhaust\Cache\Cache;
 use Exhaust\Contracts\CacheBlueprint;
 use Exhaust\Contracts\RouteMiddlewareBlueprint;
 use Exhaust\Exceptions\TooManyRequestsHttpException;
+use Exhaust\Http\ClientIp;
 use Exhaust\Request\Request;
 use Exhaust\Response\Response;
 
@@ -46,7 +47,7 @@ class RateLimit implements RouteMiddlewareBlueprint
     {
         $store = $this->store ?? Cache::store();
         $bucket = $this->key ? ($this->key)($request) : null;
-        $bucket = $bucket ?? $request->getRemoteAddress();
+        $bucket = $bucket ?? ClientIp::bucket(ClientIp::of($request));
         $cacheKey = 'ratelimit:' . ($request->route['name'] ?? $request->uri->path) . ':' . $bucket;
 
         $hits = $store->increment($cacheKey, 1, $this->decaySeconds);

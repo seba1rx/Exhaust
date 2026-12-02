@@ -11,6 +11,7 @@ use Exhaust\Http\Middleware\HmacSignature;
 use Exhaust\Http\Middleware\Idempotent;
 use Exhaust\Http\Middleware\IpAllowlist;
 use Exhaust\Http\Middleware\RateLimit;
+use Exhaust\Http\Middleware\VerifyCsrfToken;
 use Exhaust\Request\Request;
 
 /**
@@ -31,6 +32,7 @@ final class Pipeline
         'throttle' => RateLimit::class,
         'ip' => IpAllowlist::class,
         'idempotent' => Idempotent::class,
+        'csrf' => VerifyCsrfToken::class,
     ];
 
     /**

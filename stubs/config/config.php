@@ -80,6 +80,18 @@ return [
     ],
     "request" => [
         /**
+         * Require the session's CSRF token (X-CSRF-Token, sent by engeen.js from
+         * the csrf-token meta tag: Exhaust\Security\Csrf::metaTag()) on every
+         * SPA request that is not GET/HEAD/OPTIONS. Print the meta tag in the
+         * shell before turning it on. api/raw routes are not affected.
+         */
+        "csrf" => false,
+        /**
+         * Your reverse proxies / load balancers (IPs or CIDR). Only behind them
+         * is X-Forwarded-For trusted to find the client address.
+         */
+        "trusted_proxies" => [],
+        /**
          * A list of paths that should be ignored by the app. This can be useful
          * when the frontend is requesting resources like assets (favicon, js,
          * css, etc) and you don't want the app to try to manage those requests,

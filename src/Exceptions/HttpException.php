@@ -89,6 +89,7 @@ class HttpException extends \RuntimeException
             412 => 'Precondition Failed',
             413 => 'Payload Too Large',
             415 => 'Unsupported Media Type',
+            419 => 'Page Expired',
             422 => 'Unprocessable Entity',
             429 => 'Too Many Requests',
             500 => 'Internal Server Error',

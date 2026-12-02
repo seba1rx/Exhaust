@@ -1083,7 +1083,30 @@ A query on a tenant model with no tenant set **throws** instead of returning eve
 
 - `Crypt::encrypt()` / `decrypt()` (AES-256-GCM). Keys come from `APP_KEY=kid:base64:…`, and old keys stay readable through `APP_KEYS_OLD`, which allows rotation.
 - Eloquent casts `Security\Casts\Encrypted` and `EncryptedArray`. Add the `HidesEncryptedAttributes` trait to leave them out of `toArray()`.
-- `Redactor::redact($array)` masks tokens, passwords and signatures. `JsonLogger` and the HTTP client use it.
+- `Redactor::redact($array)` masks tokens, passwords and signatures. `JsonLogger` and the HTTP client use it. In the browser, `DEBUG_FRONTEND` output goes through `Engeen.redact()` (`Engeen.redactKeys.push('rut')` adds keys).
+
+## Login and session hardening
+
+```php
+use Exhaust\Security\{Password, LoginThrottle, CredentialVersion, Csrf};
+
+// passwords: bcrypt reads only 72 BYTES; longer ones are refused, never truncated
+if (Password::tooLong($input)) { /* at most 72 bytes */ }
+$hash = Password::hash($input);
+
+// login: count the attempt BEFORE checking the password (safe under concurrency)
+$throttle = new LoginThrottle(maxAttempts: 5, decaySeconds: 900);      // maxPerIp: optional, off behind NAT
+$attempt = $throttle->attempt($request->rawString('username') ?? '', $request->clientIp());
+if ($attempt === null) { /* blocked: do not check the password */ }
+if (!Password::verify($request->rawString('password') ?? '', $user?->password_hash)) { /* fail, stays counted */ }
+app()->sessionManager->createUserSession($user->id);
+$attempt->succeeded();
+CredentialVersion::remember($user->credential_version);   // integer that grows on every password change
+```
+
+- **Client IP:** `$request->clientIp()` reads `X-Forwarded-For` only when `REMOTE_ADDR` is in `request.trusted_proxies`, and takes the right-most untrusted hop. `RateLimit` uses it.
+- **Other sessions of a user:** `new RequireCredentialVersion(fn ($userId) => User::find($userId)?->credential_version)` logs out sessions opened with an older version (401).
+- **CSRF:** print `Csrf::metaTag()` in the shell's `<head>`; `engeen.js` sends it as `X-CSRF-Token` on every request that is not GET. Check it with `'request' => ['csrf' => true]` (every SPA route) or the `csrf` middleware alias. A mismatch answers 419. The token lives in the session: login keeps it, logout replaces it.
 
 ## Environment, configuration and logging
 

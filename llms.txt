@@ -107,6 +107,7 @@ Other `ErrorResponder` methods:
 - `forStatus()`: never reports.
 - `addReporter(fn ($e, $request, $context) => ...)`: plugs in Sentry or another reporter; reporters add up, after the `error_log` default (`withoutDefaultReporter()` turns it off). `dontReport(...)`, `withContext(fn () => [...])`, `report($e)` for errors you catch, `convertPhpErrors()` for warnings. `reportUsing()` is deprecated: it replaces every reporter.
 - Logs and the console never print SQL nor bindings: `SafeMessage::of($e)`.
+- Security helpers: `Password` (bcrypt, refuses > 72 bytes), `LoginThrottle` (count before verify), `Request::clientIp()` (`request.trusted_proxies`), `Csrf` + `VerifyCsrfToken`/`request.csrf` (419; engeen.js sends `X-CSRF-Token` from `<meta name="csrf-token">`), `CredentialVersion` + `RequireCredentialVersion`. Read passwords with `Request::rawString()`, never from the cast payload.
 - `Commands::header($name, $value)` adds a response header from an SPA controller; `->noStore()` (or group `'no_store' => true`) sends `Cache-Control: no-store, private`.
 - `app()->onResponse(fn (Response $r, Request $q) => ...)` sees every response before it is sent.
 - `use(ResponseFormat, ErrorRendererBlueprint)`: replaces the renderer of one format.

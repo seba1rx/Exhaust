@@ -11,7 +11,18 @@
 - **One error funnel** (Vesubio #28): `ErrorResponder::addReporter()` (reporters add up, after the `error_log` default), `dontReport()`, `withoutDefaultReporter()`, `withContext()`, public `report()`, `convertPhpErrors()` (warnings and notices become `ErrorException`, respecting `@`; deprecations logged once), and a one-time warning when the app set its own exception handler that `run()` bypasses.
 - `Exceptions\SafeMessage`: a database error as SQLSTATE plus driver message with values masked, without SQL nor bindings. Used by the default reporter and by console commands, which print it instead of the full error (`-v` shows everything) (Vesubio #14).
 - Response headers from SPA controllers: `Commands::header($name, $value)` (rejects line breaks), and `->noStore()` / group `'no_store' => true` for `Cache-Control: no-store, private` on the route's answers, errors included (Vesubio #15).
+- **Login and session hardening** (Vesubio #13, #16, #17, #18, #19, #21):
+  - `Security\Password`: bcrypt that refuses passwords over 72 bytes instead of truncating them.
+  - `Security\LoginThrottle`: counts the attempt before the password check (at most N verifications under concurrency), a block never extends itself, hashed keys, optional per-IP limit.
+  - `Http\ClientIp` and `Request::clientIp()`: `X-Forwarded-For` only behind `request.trusted_proxies`; IPv4-mapped addresses normalized, IPv6 grouped by /64 for limits.
+  - CSRF: `Security\Csrf` (session token, `metaTag()`), the `VerifyCsrfToken` middleware (alias `csrf`) and `request.csrf`; `engeen.js` sends `X-CSRF-Token` from the meta tag. 419 on mismatch.
+  - `Security\CredentialVersion` and the `RequireCredentialVersion` middleware end the sessions opened before a password change.
+  - `engeen.js` masks sensitive keys in its debug output (`Engeen.redact()`, `Engeen.redactKeys`).
 - `App::onResponse()`: hooks that see every response, also error answers, and may replace it (Vesubio #27).
+
+### Changed — check when upgrading
+
+- `RateLimit` keys by `Request::clientIp()`: behind `request.trusted_proxies` that is the real client, and IPv6 clients share their /64.
 
 ### Deprecated
 

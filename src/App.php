@@ -3,6 +3,8 @@
 namespace Exhaust;
 
 use Exhaust\Patterns\Singleton;
+use Exhaust\Exceptions\HttpException;
+use Exhaust\Http\Middleware\VerifyCsrfToken;
 use Exhaust\Tools\StringTool;
 use Exhaust\Tools\MinifyTool;
 use Exhaust\Facades\Templating\SmartyFacade;
@@ -514,6 +516,12 @@ final class App extends Singleton
 
         ## read-only routes release the session lock before the controller
         $this->applySessionMode($route);
+
+        ## request.csrf protects every SPA route (api/raw clients authenticate otherwise)
+        if ($route !== null && ($route['type'] ?? 'spa') === 'spa' && (bool) ($this->conf->request->csrf ?? false)
+            && !VerifyCsrfToken::passes($this->request)) {
+            throw new HttpException(419, 'The page expired, reload it and try again');
+        }
 
         if ($this->isDirect($route)) {
             return self::toResponse($this->router->dispatch($this->request));

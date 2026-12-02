@@ -513,6 +513,16 @@ class Request implements RequestBlueprint
     }
 
     /**
+     * Returns the client address, reading X-Forwarded-For only behind request.trusted_proxies.
+     *
+     * @return string see Http\ClientIp::of()
+     */
+    public function clientIp(): string
+    {
+        return \Exhaust\Http\ClientIp::of($this);
+    }
+
+    /**
      * Returns all headers with lower-cased names.
      *
      * @return array<string, string>
