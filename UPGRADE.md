@@ -30,7 +30,7 @@ Checklists for apps that consume `seba1rx/exhaust`. Details of each change are i
 - [ ] Error pages: `500.html` keeps answering every status, as in 1.1, and keeps its variables (`$t`, `$conf`, `$request`, `$debug`). Add `resources/html_curtains/404.html` or `4xx.html` (or branch on `$status`) so a 404/422 in the browser does not look like a server error. New curtains also get `$status`, `$message` and `$requestId`.
 - [ ] `exception.show_detail` is `false` in the new config stub: keep it `true` only in development (it shows internal messages in the SPA dialog and the curtains).
 - [ ] Error dialog texts can be set with `"exception" => ["dialog" => ["title" => "{reason}", "text" => null]]`.
-- [ ] Errors handled by `App::run()` no longer reach `set_exception_handler()`. If the app reports errors there (Sentry, logs), register it with `ErrorResponder::reportUsing(fn (\Throwable $e, Request $r) => ...)` in bootstrap.
+- [ ] Errors handled by `App::run()` no longer reach `set_exception_handler()`. If the app reports errors there (Sentry, logs), register it with `ErrorResponder::addReporter(fn (\Throwable $e, Request $r, array $context) => ...)` in bootstrap (1.3; `reportUsing()` still works but replaces every reporter, including the `error_log` default).
 - [ ] Clients that parse the SPA error body: `log.error` is `{text}` and `log.debug` is `{text, details}`.
 
 ### Session

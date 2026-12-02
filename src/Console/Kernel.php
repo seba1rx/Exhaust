@@ -27,7 +27,10 @@ use Exhaust\Console\Commands\TenancyAuditCommand;
 use Exhaust\Console\Commands\ConfigCacheCommand;
 use Exhaust\Console\Commands\ConfigClearCommand;
 use Exhaust\Scheduling\Schedule;
+use Exhaust\Exceptions\ErrorResponder;
+use Exhaust\Exceptions\SafeMessage;
 use Silly\Application;
+use Symfony\Component\Console\Formatter\OutputFormatter;
 use Symfony\Component\Console\Input\ArrayInput;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Output\BufferedOutput;
@@ -197,7 +200,18 @@ class Kernel
 
         $this->commands[$instance->name()] = $instance;
         $this->app->command($instance->signature, function (InputInterface $input, OutputInterface $output) use ($instance): int {
-            return $instance->execute($input, $output);
+            try {
+                return $instance->execute($input, $output);
+            } catch (\Throwable $e) {
+                // the default console renderer prints the SQL and bindings of a query error
+                if ($output->isVerbose()) {
+                    throw $e;
+                }
+                ErrorResponder::report($e);
+                $output->writeln('<error>' . OutputFormatter::escape(SafeMessage::of($e)) . '</error>');
+                $output->writeln('<comment>Run with -v for the full error.</comment>');
+                return Command::FAILURE;
+            }
         })->descriptions($instance->description, $instance->help)->defaults($instance->defaults);
 
         return $this;

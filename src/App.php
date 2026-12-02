@@ -86,6 +86,12 @@ final class App extends Singleton
     public $dbLink;
 
     /**
+     * Hooks registered with onResponse()
+     * @var array<int, \Closure(Response, Request): (Response|null)>
+     */
+    private array $responseHooks = [];
+
+    /**
      * Initialize values or properties in the singleton instance
      *
      * @return void the request, router, DB link and (unless headless) template engine are ready
@@ -410,6 +416,7 @@ final class App extends Singleton
      */
     public function run(): void
     {
+        ErrorResponder::warnIfHandlerIsBypassed();
         $this->handle()->send(withBody: !$this->isHeadRequest());
         $this->warnAboutDiscardedSessionWrites();
     }
@@ -427,14 +434,53 @@ final class App extends Singleton
     public function handle(): Response
     {
         if ($this->request->shouldBeIgnored) {
-            return ErrorResponder::forStatus(404, $this->request, options: $this->errorOptions());
+            return $this->afterResponse(ErrorResponder::forStatus(404, $this->request, options: $this->errorOptions()));
         }
 
         try {
-            return $this->dispatchRequest();
+            $response = $this->dispatchRequest();
         } catch (\Throwable $e) {
-            return $this->errorResponse($e);
+            $response = $this->errorResponse($e);
         }
+        return $this->afterResponse($response);
+    }
+
+    /**
+     * Registers a hook that sees every response before it is sent (also error answers).
+     *
+     *   app()->onResponse(fn (Response $r, Request $q) => $r->getStatus() >= 400 ? audit($q, $r->getJson()) : null);
+     *
+     * A hook may return a Response to replace the current one, or null to keep it. Hooks run
+     * in registration order; one that throws is reported and skipped.
+     *
+     * @param callable(Response, Request): (Response|null) $hook
+     * @return void the hook runs for every request handled from now on
+     */
+    public function onResponse(callable $hook): void
+    {
+        $this->responseHooks[] = \Closure::fromCallable($hook);
+    }
+
+    /**
+     * Runs the response hooks.
+     *
+     * @param Response $response
+     * @return Response the response to send
+     */
+    private function afterResponse(Response $response): Response
+    {
+        foreach ($this->responseHooks as $hook) {
+            try {
+                $replacement = $hook($response, $this->request);
+            } catch (\Throwable $e) {
+                ErrorResponder::report($e, $this->request, $this->errorOptions());
+                continue;
+            }
+            if ($replacement instanceof Response) {
+                $response = $replacement;
+            }
+        }
+        return $response;
     }
 
     /**

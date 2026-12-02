@@ -963,14 +963,20 @@ Other exceptions are a 500 with a generic message. The real message is shown wit
 
 **Dialog texts** come from `exception.dialog.title` / `text` (placeholders `{status}`, `{reason}`, `{message}`). By default the title is the reason phrase and the text is the message, or "Contact the system manager or try again" for a hidden server error.
 
-**Reporting and custom renderers.** Exceptions answered with status ≥ 500 are written to `error_log` with request id, method, path, class, message and location (plus the trace with `exception.show_trace`). That includes `HttpException`s ≥ 500 thrown on purpose; bare statuses (`forStatus()`: maintenance 503, 404, 405) are never reported. Errors handled by `run()` no longer reach the app's `set_exception_handler`, so plug your tracker in here:
+**Reporting and custom renderers.** Every error goes through one funnel: errors of the bootstrap (`globalExceptionHandler`), of `run()` and of console commands are reported by `ErrorResponder::report()` and then rendered. Exceptions answered with status ≥ 500 are written to `error_log` with request id, method, path, class, message and location (plus the trace with `exception.show_trace`). A database error is logged as its SQLSTATE and driver message with values masked (`SafeMessage`), never the SQL nor its bindings; console commands print the same safe line (`-v` shows the full error). That includes `HttpException`s ≥ 500 thrown on purpose; bare statuses (`forStatus()`: maintenance 503, 404, 405) are never reported. Errors handled by `run()` do not reach the app's `set_exception_handler` (a one-time `error_log` warning says so when the app set one and has no reporter), so plug your tracker in here:
 
 ```php
 use Exhaust\Exceptions\ErrorResponder;
 use Exhaust\Http\ResponseFormat;
 
-ErrorResponder::reportUsing(fn (\Throwable $e, Request $request) => \Sentry\captureException($e));
-ErrorResponder::reportUsing(fn ($e, $r) => $e instanceof ServiceUnavailableHttpException ? null : Sentry::capture($e));   // skip planned 503s
+ErrorResponder::addReporter(fn (\Throwable $e, Request $request, array $context) => \Sentry\captureException($e));   // reporters add up
+ErrorResponder::addReporter([Bitacora::class, 'report']);
+ErrorResponder::dontReport(ServiceUnavailableHttpException::class);   // expected errors
+ErrorResponder::withContext(fn () => ['user' => Auth::id()]);          // added to every report; no payloads or secrets
+ErrorResponder::withoutDefaultReporter();                              // only when another reporter covers error_log
+ErrorResponder::convertPhpErrors();                                    // warnings/notices become ErrorException (respects @); deprecations logged once
+ErrorResponder::report($e);                                            // report an error you caught yourself (jobs, commands)
+app()->onResponse(fn (Response $response, Request $request) => null); // sees every response, also errors; may return a replacement
 ErrorResponder::use(ResponseFormat::Html, new MyErrorPages());     // implements ErrorRendererBlueprint
 ErrorResponder::respond($e, $request);                             // build the same answer yourself
 ErrorResponder::reset();                                           // tests

@@ -8,6 +8,14 @@
 - `Request::input($key)` and `Request::rawString($key)`: a field exactly as sent, without the payload casting (passwords, codes: `"007"`, `"1.50"`, `"TRUE"`).
 - `Support\Paths::appDir()`: the directory of the app's `App\` namespace, read from its composer.json.
 
+- **One error funnel** (Vesubio #28): `ErrorResponder::addReporter()` (reporters add up, after the `error_log` default), `dontReport()`, `withoutDefaultReporter()`, `withContext()`, public `report()`, `convertPhpErrors()` (warnings and notices become `ErrorException`, respecting `@`; deprecations logged once), and a one-time warning when the app set its own exception handler that `run()` bypasses.
+- `Exceptions\SafeMessage`: a database error as SQLSTATE plus driver message with values masked, without SQL nor bindings. Used by the default reporter and by console commands, which print it instead of the full error (`-v` shows everything) (Vesubio #14).
+- `App::onResponse()`: hooks that see every response, also error answers, and may replace it (Vesubio #27).
+
+### Deprecated
+
+- `ErrorResponder::reportUsing()`: it replaces every reporter, including the `error_log` default. Use `addReporter()`.
+
 ### Fixed
 
 - `make:*` wrote into `app/` and `tenancy:audit` read `app/Models`, but the Engeen skeleton uses `App/`: both now follow the app's composer.json.

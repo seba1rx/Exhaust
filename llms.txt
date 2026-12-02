@@ -105,7 +105,9 @@ The internal message of an unexpected exception is shown only with `debug.backen
 Other `ErrorResponder` methods:
 - `respond()`: reports every status of 500 or more.
 - `forStatus()`: never reports.
-- `reportUsing(fn ($e, $request) => ...)`: plugs in Sentry or another reporter.
+- `addReporter(fn ($e, $request, $context) => ...)`: plugs in Sentry or another reporter; reporters add up, after the `error_log` default (`withoutDefaultReporter()` turns it off). `dontReport(...)`, `withContext(fn () => [...])`, `report($e)` for errors you catch, `convertPhpErrors()` for warnings. `reportUsing()` is deprecated: it replaces every reporter.
+- Logs and the console never print SQL nor bindings: `SafeMessage::of($e)`.
+- `app()->onResponse(fn (Response $r, Request $q) => ...)` sees every response before it is sent.
 - `use(ResponseFormat, ErrorRendererBlueprint)`: replaces the renderer of one format.
 - `reset()`: restores the defaults (use it in tests).
 
