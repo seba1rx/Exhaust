@@ -13,6 +13,12 @@ class Commands
 {
 
     /**
+     * Response headers added with header(): lower-cased name => [name, value]
+     * @var array<string, array{0: string, 1: string}>
+     */
+    private static array $headers = [];
+
+    /**
      * The array that contains the commands the response will respond to the XHR request.
      * @var array
      */
@@ -238,6 +244,40 @@ class Commands
     public static function reset(): void
     {
         self::$commands = [];
+        self::$headers = [];
+    }
+
+    /**
+     * Adds an HTTP header to the response of this request (e.g. Cache-Control: no-store).
+     *
+     * It is not a command: the framework sends it with the response, whatever the
+     * controller returns. A header with the same name replaces the earlier one.
+     *
+     * @param string $name header name
+     * @param string $value header value
+     * @return void the header is sent with this response
+     * @throws \InvalidArgumentException on line breaks (header injection)
+     */
+    public static function header(string $name, string $value): void
+    {
+        if (preg_match('/[\r\n]/', $name . $value) || !preg_match('/^[A-Za-z0-9-]+$/', $name)) {
+            throw new \InvalidArgumentException("Invalid response header '{$name}'");
+        }
+        self::$headers[strtolower($name)] = [$name, $value];
+    }
+
+    /**
+     * Returns the headers added with header().
+     *
+     * @return array<string, string> name => value
+     */
+    public static function headers(): array
+    {
+        $out = [];
+        foreach (self::$headers as [$name, $value]) {
+            $out[$name] = $value;
+        }
+        return $out;
     }
 
     /**
@@ -250,7 +290,7 @@ class Commands
     public static function toResponse(int $status = 200): Response
     {
         self::validateCommands(self::$commands);
-        return Response::json((object) self::$commands, $status, [], JSON_INVALID_UTF8_SUBSTITUTE);
+        return Response::json((object) self::$commands, $status, [], JSON_INVALID_UTF8_SUBSTITUTE)->withHeaders(self::headers());
     }
 
     /**

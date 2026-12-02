@@ -462,13 +462,17 @@ final class App extends Singleton
     }
 
     /**
-     * Runs the response hooks.
+     * Adds the headers of Commands::header() and of noStore() routes, then runs the response hooks.
      *
      * @param Response $response
      * @return Response the response to send
      */
     private function afterResponse(Response $response): Response
     {
+        $response->withHeaders(Commands::headers());
+        if (!empty($this->request->route['no_store'])) {
+            $response->withHeaders(['Cache-Control' => 'no-store, private', 'Pragma' => 'no-cache', 'Expires' => '0']);
+        }
         foreach ($this->responseHooks as $hook) {
             try {
                 $replacement = $hook($response, $this->request);

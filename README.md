@@ -120,6 +120,17 @@ php bin/engeen route:list     # works with ambiguous routes too; shows the sessi
 
 `App` reads `storage/cache/routes.php` while `config/routes.php` and every file it includes keep their modification time and size; editing any of them silently falls back to `routes.php`. With a fresh cache **`routes.php` does not run**, so anything else it does (`Pipeline::alias(...)`, constants, helpers) is lost: register aliases and other side effects in `bootstrap.php` (`route:cache` warns when `routes.php` registers aliases). Only plain data can be cached: middlewares must be string specs (`'throttle:60,60'`, `HmacSignature::class . ':secret'`), not closures or instances (`route:cache` names the route, key and index). With `opcache.validate_timestamps=0`, restart PHP-FPM/Apache (or reset opcache) after `route:cache`.
 
+### Response headers and no-store routes
+
+A controller that returns commands can still set headers: `Commands::header('X-Name', 'value')` is sent with the response (also with `Commands::toResponse()`). Screens that show secrets or personal data should not be kept by browsers, proxies or the back/forward history:
+
+```php
+$routes->get('/users/{id}/reset-code', [Users::class, 'resetCode'])->noStore();   // Cache-Control: no-store, private
+$routes->group(['no_store' => true], fn (Route $r) => ...);                         // a whole group; ->noStore(false) undoes it
+```
+
+The headers also go out on the route's error answers.
+
 ### Read-only session routes
 
 PHP's file session handler locks the session until the request ends, so parallel requests of one user (several panels loading at once) run one after another. A read-only route releases the lock right before its controller:

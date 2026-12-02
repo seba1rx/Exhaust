@@ -174,6 +174,7 @@ class Route
      *  - 'middleware' => [...]               (route middlewares, run before the route's own)
      *  - 'as'         => 'webhooks.'         (prepended to route names)
      *  - 'session'    => 'readonly' | 'write' | null (see readOnlySession(); null inherits)
+     *  - 'no_store'   => true (see noStore())
      *
      * Groups can be nested; prefixes, names and middlewares accumulate and the
      * innermost type and session mode win.
@@ -220,7 +221,9 @@ class Route
         $pipeline = [];
         $prefix = '';
         $session = null;
+        $noStore = false;
         foreach ($this->groupStack as $group) {
+            $noStore = $noStore || !empty($group['no_store']);
             $prefix .= '/' . trim((string) ($group['prefix'] ?? ''), '/');
             $type = $group['type'] ?? $type;
             $session = $group['session'] ?? $session;
@@ -237,6 +240,9 @@ class Route
         // routes without a session group keep the 1.1 shape, so the key only appears when set
         if ($session !== null) {
             $this->routes[$method][$name]["session"] = $session;
+        }
+        if ($noStore) {
+            $this->routes[$method][$name]["no_store"] = true;
         }
         $this->current = [$method, $name];
 
@@ -383,6 +389,28 @@ class Route
         if ($this->current !== null) {
             [$method, $name] = $this->current;
             $this->routes[$method][$name]["session"] = $readOnly ? 'readonly' : 'write';
+        }
+
+        return $this;
+    }
+
+    /**
+     * Marks the current route's answers as not cacheable (Cache-Control: no-store),
+     * for screens that show secrets or personal data: browsers, proxies and the
+     * back/forward history must not keep them. Also sent on its error answers.
+     *
+     * @param bool $noStore false undoes it (e.g. inside a no_store group)
+     * @return Route
+     */
+    public function noStore(bool $noStore = true): Route
+    {
+        if ($this->current !== null) {
+            [$method, $name] = $this->current;
+            if ($noStore) {
+                $this->routes[$method][$name]["no_store"] = true;
+            } else {
+                unset($this->routes[$method][$name]["no_store"]);
+            }
         }
 
         return $this;

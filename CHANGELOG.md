@@ -10,6 +10,7 @@
 
 - **One error funnel** (Vesubio #28): `ErrorResponder::addReporter()` (reporters add up, after the `error_log` default), `dontReport()`, `withoutDefaultReporter()`, `withContext()`, public `report()`, `convertPhpErrors()` (warnings and notices become `ErrorException`, respecting `@`; deprecations logged once), and a one-time warning when the app set its own exception handler that `run()` bypasses.
 - `Exceptions\SafeMessage`: a database error as SQLSTATE plus driver message with values masked, without SQL nor bindings. Used by the default reporter and by console commands, which print it instead of the full error (`-v` shows everything) (Vesubio #14).
+- Response headers from SPA controllers: `Commands::header($name, $value)` (rejects line breaks), and `->noStore()` / group `'no_store' => true` for `Cache-Control: no-store, private` on the route's answers, errors included (Vesubio #15).
 - `App::onResponse()`: hooks that see every response, also error answers, and may replace it (Vesubio #27).
 
 ### Deprecated
