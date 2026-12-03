@@ -75,6 +75,34 @@ final class ResponseTest extends TestCase
         $this->assertTrue($response->isSent());
     }
 
+    /**
+     * 419 (CSRF) goes out with an explicit status line, so Apache does not turn it into a 500.
+     *
+     * @return void
+     */
+    public function test_send_keeps_non_standard_status_with_known_reason(): void
+    {
+        ob_start();
+        (new Response('expired', 419))->send();
+        ob_end_clean();
+
+        $this->assertSame(419, http_response_code());
+    }
+
+    /**
+     * A status without a known reason phrase still goes out (http_response_code() fallback).
+     *
+     * @return void
+     */
+    public function test_send_keeps_status_without_known_reason(): void
+    {
+        ob_start();
+        (new Response('multi', 207))->send();
+        ob_end_clean();
+
+        $this->assertSame(207, http_response_code());
+    }
+
     public function test_app_to_response_normalizes_controller_results(): void
     {
         $this->assertSame(204, App::toResponse(null)->getStatus());

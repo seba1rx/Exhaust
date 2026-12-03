@@ -1157,7 +1157,7 @@ CredentialVersion::remember($user->credential_version);   // integer that grows 
 
 - **Client IP:** `$request->clientIp()` reads `X-Forwarded-For` only when `REMOTE_ADDR` is in `request.trusted_proxies`, and takes the right-most untrusted hop. `RateLimit` uses it.
 - **Other sessions of a user:** `new RequireCredentialVersion(fn ($userId) => User::find($userId)?->credential_version)` logs out sessions opened with an older version (401).
-- **CSRF:** print `Csrf::metaTag()` in the shell's `<head>`; `engeen.js` sends it as `X-CSRF-Token` on every request that is not GET. Check it with `'request' => ['csrf' => true]` (every SPA route) or the `csrf` middleware alias. A mismatch answers 419. The token lives in the session: login keeps it, logout replaces it.
+- **CSRF:** print `Csrf::metaTag()` in the shell's `<head>`; `engeen.js` sends it as `X-CSRF-Token` on every request that is not GET. Check it with `'request' => ['csrf' => true]` (every SPA route) or the `csrf` middleware alias. A mismatch answers 419. The token lives in the session: login keeps it, logout replaces it. A login page (guest session) needs `seba1rx/sessionadmin` 3.0.4 or later, which keeps guest data between requests.
 
 ## Environment, configuration and logging
 

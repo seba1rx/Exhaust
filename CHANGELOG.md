@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.1 (2026-12-03)
+
+### Fixed
+
+- **The CSRF 419 reached clients as a 500 on Apache** (Vesubio #30). Apache + mod_php replaces a status it does not know, set only with `http_response_code()`, with `500 Internal Server Error`. `Response::send()` now sends an explicit status line (`HTTP/1.1 419 Page Expired`) for every status with a known reason phrase; other codes keep `http_response_code()`. The body (commands, dialog) was already right.
+- **CSRF on login pages:** requires `seba1rx/sessionadmin` ^3.0.4. Older releases emptied the session of a visitor who is not logged in on every request, so the token printed for a login form never matched and every login answered 419.
+
 ## 1.3.0 (2026-12-02)
 
 ### Changed — check when upgrading

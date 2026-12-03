@@ -261,7 +261,7 @@ class Response
         $this->sent = true;
 
         if (!headers_sent()) {
-            http_response_code($this->status);
+            $this->sendStatusLine();
             foreach ($this->headers as [$name, $value]) {
                 header($name . ': ' . $value, true);
             }
@@ -270,5 +270,29 @@ class Response
         if ($withBody && $this->status !== 204 && $this->status !== 304) {
             echo $this->body;
         }
+    }
+
+    /**
+     * Sends the status with an explicit status line when its reason phrase is known.
+     *
+     * Apache + mod_php turns a code it does not know (419 of the CSRF check) into a
+     * "500 Internal Server Error" when only http_response_code() is set; a full status
+     * line ("HTTP/1.1 419 Page Expired") reaches the client unchanged. Codes without a
+     * known phrase fall back to http_response_code().
+     *
+     * @return void the status is set for the current response
+     */
+    private function sendStatusLine(): void
+    {
+        $reason = HttpException::reason($this->status);
+        if ($reason === 'Error') {
+            http_response_code($this->status);
+            return;
+        }
+        $protocol = (string) ($_SERVER['SERVER_PROTOCOL'] ?? '');
+        if (preg_match('#^HTTP/\d(\.\d)?$#', $protocol) !== 1) {
+            $protocol = 'HTTP/1.1';
+        }
+        header("{$protocol} {$this->status} {$reason}", true, $this->status);
     }
 }
