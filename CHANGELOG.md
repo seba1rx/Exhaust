@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.3.2 (2026-12-03)
+
+Fixes the tools that never worked (`DomTool`, `ZipTool`, `TextFileTool`, `MailerWrapper`).
+
+### Changed — check when upgrading
+
+- **`ZipTool::fileToZip()` writes to `storage/temp/` of the app** (`Paths::storage('temp')`), not to `DOCUMENT_ROOT/temp/`, where the zip could be downloaded by anyone. New optional third argument `$directory`. Only the base name of `$outputName` is used (no `../`).
+- **`TextFileTool` resolves a relative directory from the app root** (`Paths::base()`). Before, it created the directory under `DOCUMENT_ROOT` (public in a web request) but opened the file relative to the working directory. The default directory is still `storage/temp`; an absolute directory is used as is. Only the base name of the file name is used (no `../`).
+- **`Exhaust\Mailer\ExhaustMailer` removed** (file `src/Mailer/EngineMailer.php`). It could not be autoloaded under its name, had a placeholder SMTP server and called a method that does not exist.
+
+### Fixed
+
+- **`DomTool`:** every method threw "Access to undeclared static property". Each method now parses its input and returns the resulting HTML: a fragment for a fragment, the whole document for a document. `setAttribute()` takes an optional `$selector` (default: the top-level elements). New `DomTool::getHtml()` and `DomTool::clear()`.
+- **`ZipTool::fileToZip()`** always returned `false` (a `return` in `finally`), and an unreadable file escaped as an exception. It returns the path, or `false` with a log line.
+- **`TextFileTool`:** `writeContentToFile()` before `createFile()` failed with a `TypeError`; it returns `false`. `createFile()` returns `false` when the directory can not be created. `getFullPathToFile()` is the file that was opened.
+- **`MailerWrapper`:** the constructor was named `__constructor`, so PHPMailer was never created and every method failed. Also fixed: `addRecipient()` passed the name as the address, and `setSubject()`, `setBody()`, `setAltBody()` called properties as methods. New `setCredentials()`; `setSenderCredetials()` still works (deprecated). `echoToCli()` prints a summary (server, sender, recipients, subject), never the credentials.
+
 ## 1.3.1 (2026-12-03)
 
 ### Fixed

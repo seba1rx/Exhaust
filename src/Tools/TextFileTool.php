@@ -1,9 +1,16 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Exhaust\Tools;
+
+use Exhaust\Support\Paths;
 
 /**
  * Use this class to manage text files, whether you want to add padded content or just dump content into a txt.
+ *
+ * Files go to storage/temp of the app by default. A relative directory is resolved from the app root
+ * (Paths::base()), never from the web root or the working directory; an absolute one is used as is.
  *
  * @example the following code shows how create a txt file and how to add padded content:
  * $fileGenerator = new TextFileTool();
@@ -16,7 +23,8 @@ namespace Exhaust\Tools;
  * $fileGenerator->nl();
  * $fileGenerator->writeContentToFile();
  * $wasWritten = $fileGenerator->contentWasWritten();
- * if($wasWritten){
+ * $fileGenerator->closeFile();
+ * if(!$wasWritten){
  *     error_log("content was not written into the file");
  *     $fileGenerator->removeFile($pathToFile);
  *     exit();
@@ -43,12 +51,12 @@ class TextFileTool
     private $directoryWhereFileIsSaved = "storage/temp";
 
     /**
-     * Absolute path to the file
+     * Absolute path to the file ('' until createFile())
      *
      * @var string $fullPathToFile
      * @access private
      */
-    private $fullPathToFile;
+    private $fullPathToFile = '';
 
     /**
      * Relative path starting from the app's root to the file, example: "storage/temp/file.txt"
@@ -73,7 +81,7 @@ class TextFileTool
      * @var bool $fileIsOpen
      * @access private
      */
-    private $fileIsOpen = true;
+    private $fileIsOpen = false;
 
     /**
      * The character(s) used for a new line
@@ -138,13 +146,13 @@ class TextFileTool
     /**
      * Constructor of the class
      *
-     * @param array|null $conf (['fileFormat' => 'txt'|'md'|'', 'directory' => 'temp'])
+     * @param array|null $conf (['fileFormat' => 'txt'|'md'|'', 'directory' => 'storage/exports' or an absolute path])
      */
     public function __construct(array|null $conf = null)
     {
         if(!is_null($conf)){
-            $this->fileFormat = $conf['fileFormat'];
-            $this->directoryWhereFileIsSaved = $conf['directory'];
+            $this->fileFormat = $conf['fileFormat'] ?? $this->fileFormat;
+            $this->directoryWhereFileIsSaved = $conf['directory'] ?? $this->directoryWhereFileIsSaved;
         }
     }
 
@@ -161,42 +169,59 @@ class TextFileTool
      *
      * @see https://www.php.net/manual/en/function.fopen.php - list of modes for fopen
      *
-     * @param string $fileName - name of the file without extension
+     * @param string $fileName - name of the file without extension (only its base name is used: no directories)
      * @param string|null $writeMode
-     * @return bool
+     * @return bool false when the directory or the file could not be created or opened
      */
     public function createFile(string $fileName, string|null $writeMode = null): bool
     {
-        $this->checkIfSaveDirExists();
+        $fileName = basename($fileName);
+        if ($fileName === '' || $fileName === '.' || $fileName === '..') {
+            return false;
+        }
+        $directory = $this->resolveDirectory();
+        if (!$this->checkIfSaveDirExists($directory)) {
+            return false;
+        }
 
         $this->pathToFile = $this->directoryWhereFileIsSaved . "/{$fileName}" . $this->getFileExt();
-
-        $this->fullPathToFile = $_SERVER["DOCUMENT_ROOT"] . "/{$this->pathToFile}";
+        $this->fullPathToFile = $directory . "/{$fileName}" . $this->getFileExt();
 
         if(!is_null($writeMode)){
             $this->writeMode = $writeMode;
         }
 
-        $this->file = fopen($this->pathToFile, $this->writeMode);
-
-        if($this->file === false){
+        $file = @fopen($this->fullPathToFile, $this->writeMode);
+        if($file === false){
             return false;
         }
 
+        $this->file = $file;
+        $this->fileIsOpen = true;
         return true;
     }
 
     /**
-     * Checks if directory exists and if it does not exists then it is created and assigned 755 permissions
+     * Absolute directory of the files: $directoryWhereFileIsSaved as is when absolute,
+     * otherwise relative to the app root.
      *
-     * @return void
+     * @return string
      */
-    private function checkIfSaveDirExists(): void
+    private function resolveDirectory(): string
     {
-        $fullPathToDirectory = $_SERVER["DOCUMENT_ROOT"] . "/{$this->directoryWhereFileIsSaved}";
-        if (!file_exists($fullPathToDirectory)) {
-            $mkdir = mkdir($fullPathToDirectory, 0755);
-        }
+        $dir = rtrim($this->directoryWhereFileIsSaved, '/');
+        return str_starts_with($dir, '/') ? $dir : Paths::base($dir);
+    }
+
+    /**
+     * Creates the directory (and its parents, 0755) when it does not exist
+     *
+     * @param string $directory absolute path
+     * @return bool whether the directory exists afterwards
+     */
+    private function checkIfSaveDirExists(string $directory): bool
+    {
+        return is_dir($directory) || @mkdir($directory, 0755, true) || is_dir($directory);
     }
 
     /**

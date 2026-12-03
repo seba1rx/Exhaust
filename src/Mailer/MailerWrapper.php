@@ -22,7 +22,7 @@ use Exhaust\Contracts\MailerBlueprint;
  *     $mailer = new MailerWrapper();
  *     $mailer
  *     ->setSMTPServer('mail.engine.com')
- *     ->setCredetials('user@engine.com', 'secret')
+ *     ->setCredentials('user@engine.com', 'secret')
  *     ->isHTML(true)
  *     ->setFrom('user alias', 'user@engine.com')
  *     ->addReplyTo('other_alias', 'some_other_user@gmail.com')
@@ -58,7 +58,12 @@ class MailerWrapper
     public $attachments = [];
     public $sentStatus;
 
-    public function __constructor(array $config = [])
+    /**
+     * Creates the PHPMailer object (exceptions on). Defaults: SMTP, SMTPAuth, SMTPS on port 465.
+     *
+     * @param array{isSMTP?: bool, SMTPAuth?: bool, SMTPSecure?: bool} $config SMTPSecure true = STARTTLS on port 587
+     */
+    public function __construct(array $config = [])
     {
         $this->mailerObject = new PHPMailer(true);
 
@@ -101,13 +106,22 @@ class MailerWrapper
 
 
     /**
-     * dummy function to use it with phpunit
+     * Prints a summary of the message being built, for debugging from the CLI.
+     * Never the credentials: only server, sender, recipients and subject.
      *
-     * @param string $msg
+     * @param string $msg extra line to print after the summary
+     * @return void writes to stdout
      */
-    public function echoToCli(string $msg)
+    public function echoToCli(string $msg): void
     {
-        echo "echoing to CLI " . json_encode($this->mailerObject) . PHP_EOL;
+        $m = $this->mailerObject;
+        echo "echoing to CLI " . json_encode([
+            'host' => $m->Host,
+            'port' => $m->Port,
+            'from' => $m->From,
+            'to' => array_column($m->getToAddresses(), 0),
+            'subject' => $m->Subject,
+        ]) . PHP_EOL;
         if(!empty($msg)){
             echo $msg . PHP_EOL;
         }
@@ -136,15 +150,28 @@ class MailerWrapper
      *
      * @param string $userEmail (contact@system_domain.com)
      * @param string $emailPassword
-     * @param ?string|null $alias
      * @return MailerWrapper
      */
-    public function setSenderCredetials(string $userEmail, string $emailPassword, ?string $alias = null): MailerWrapper
+    public function setCredentials(string $userEmail, string $emailPassword): MailerWrapper
     {
         $this->mailerObject->Username = $userEmail;
         $this->mailerObject->Password = $emailPassword;
 
         return $this;
+    }
+
+    /**
+     * Old name of setCredentials(), kept for 1.x callers.
+     *
+     * @deprecated use setCredentials()
+     * @param string $userEmail
+     * @param string $emailPassword
+     * @param ?string|null $alias unused
+     * @return MailerWrapper
+     */
+    public function setSenderCredetials(string $userEmail, string $emailPassword, ?string $alias = null): MailerWrapper
+    {
+        return $this->setCredentials($userEmail, $emailPassword);
     }
 
     public function setFrom(string $alias, string $emailAccount): MailerWrapper
@@ -158,7 +185,7 @@ class MailerWrapper
     {
         $this->destinations[] = [$alias, $recipient];
 
-        $this->mailerObject->addAddress($alias, $recipient);
+        $this->mailerObject->addAddress($recipient, $alias);
 
         return $this;
     }
@@ -208,14 +235,14 @@ class MailerWrapper
 
     public function setSubject(string $subject): MailerWrapper
     {
-        $this->mailerObject->Subject($subject);
+        $this->mailerObject->Subject = $subject;
 
         return $this;
     }
 
     public function setBody(string $body): MailerWrapper
     {
-        $this->mailerObject->Body($body);
+        $this->mailerObject->Body = $body;
 
         return $this;
     }
@@ -227,7 +254,7 @@ class MailerWrapper
      */
     public function setAltBody(string $altBody): MailerWrapper
     {
-        $this->mailerObject->AltBody($altBody);
+        $this->mailerObject->AltBody = $altBody;
 
         return $this;
     }

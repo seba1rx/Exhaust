@@ -4,94 +4,127 @@ declare(strict_types=1);
 
 namespace tests\Exhaust;
 
-use PHPUnit\Framework\TestCase;
-use PHPUnit\Framework\Attributes\Depends;
 use Exhaust\Mailer\MailerWrapper;
+use PHPMailer\PHPMailer\PHPMailer;
 use PHPMailer\PHPMailer\SMTP;
+use PHPUnit\Framework\TestCase;
 
 /**
- * Etapa: Mailer/
- *
- * KNOWN BUG: MailerWrapper declares '__constructor' instead of '__construct',
- * so the PHPMailer object is never initialised on instantiation.
- * Methods that call $this->mailerObject->*() fail with a null-dereference.
- * Tests that exercise those methods are marked as skipped until the typo is fixed.
+ * MailerWrapper builds a PHPMailer message. Nothing here sends mail (no SMTP server in the tests).
  */
 final class MailerTest extends TestCase
 {
-    // --- instantiation ---
-
-    public function test_mailerWrapper_can_be_instantiated(): void
+    public function test_constructor_creates_phpmailer_with_smtps_defaults(): void
     {
         $mailer = new MailerWrapper();
-        $this->assertInstanceOf(MailerWrapper::class, $mailer);
+
+        $this->assertInstanceOf(PHPMailer::class, $mailer->mailerObject);
+        $this->assertSame('smtp', $mailer->mailerObject->Mailer);
+        $this->assertTrue($mailer->mailerObject->SMTPAuth);
+        $this->assertSame(PHPMailer::ENCRYPTION_SMTPS, $mailer->mailerObject->SMTPSecure);
+        $this->assertSame(465, $mailer->mailerObject->Port);
     }
 
-    public function test_mailerObject_is_null_due_to_constructor_typo(): void
+    public function test_constructor_config_starttls_and_no_auth(): void
     {
-        // '__constructor' is not a magic method; PHPMailer is never created.
-        $mailer = new MailerWrapper();
-        $this->assertNull($mailer->mailerObject);
+        $mailer = new MailerWrapper(['SMTPSecure' => true, 'SMTPAuth' => false, 'isSMTP' => false]);
+
+        $this->assertSame(PHPMailer::ENCRYPTION_STARTTLS, $mailer->mailerObject->SMTPSecure);
+        $this->assertSame(587, $mailer->mailerObject->Port);
+        $this->assertFalse($mailer->mailerObject->SMTPAuth);
+        $this->assertSame('mail', $mailer->mailerObject->Mailer);
+    }
+
+    public function test_server_credentials_and_debug(): void
+    {
+        $mailer = (new MailerWrapper())
+            ->setSMTPServer('smtp.example.com')
+            ->setCredentials('user@example.com', 'secret')
+            ->activateDebug();
+
+        $this->assertSame('smtp.example.com', $mailer->mailerObject->Host);
+        $this->assertSame('user@example.com', $mailer->mailerObject->Username);
+        $this->assertSame('secret', $mailer->mailerObject->Password);
+        $this->assertSame(SMTP::DEBUG_SERVER, $mailer->mailerObject->SMTPDebug);
+    }
+
+    public function test_deprecated_setSenderCredetials_still_sets_credentials(): void
+    {
+        $mailer = (new MailerWrapper())->setSenderCredetials('user@example.com', 'secret');
+
+        $this->assertSame('user@example.com', $mailer->mailerObject->Username);
+        $this->assertSame('secret', $mailer->mailerObject->Password);
+    }
+
+    public function test_addresses_go_to_phpmailer_as_address_then_name(): void
+    {
+        $mailer = (new MailerWrapper())
+            ->setFrom('System', 'noreply@example.com')
+            ->addRecipient('Alice', 'alice@example.com')
+            ->addReplyTo('Support', 'support@example.com')
+            ->addCC('cc@example.com')
+            ->addBCC('bcc@example.com');
+
+        $this->assertSame('noreply@example.com', $mailer->mailerObject->From);
+        $this->assertSame('System', $mailer->mailerObject->FromName);
+        $this->assertSame([['alice@example.com', 'Alice']], $mailer->mailerObject->getToAddresses());
+        $this->assertSame([['Alice', 'alice@example.com']], $mailer->destinations);
+        $this->assertArrayHasKey('support@example.com', $mailer->mailerObject->getReplyToAddresses());
+        $this->assertSame([['cc@example.com', '']], $mailer->mailerObject->getCcAddresses());
+        $this->assertSame([['bcc@example.com', '']], $mailer->mailerObject->getBccAddresses());
+        $this->assertTrue($mailer->isSentToCopy);
+        $this->assertTrue($mailer->isSentToHiddenCopy);
+    }
+
+    public function test_subject_body_and_alt_body(): void
+    {
+        $mailer = (new MailerWrapper())
+            ->isHTML(true)
+            ->setSubject('Welcome')
+            ->setBody('<p>Hello</p>')
+            ->setAltBody('Hello');
+
+        $this->assertSame('Welcome', $mailer->mailerObject->Subject);
+        $this->assertSame('<p>Hello</p>', $mailer->mailerObject->Body);
+        $this->assertSame('Hello', $mailer->mailerObject->AltBody);
+        $this->assertSame(PHPMailer::CONTENT_TYPE_TEXT_HTML, $mailer->mailerObject->ContentType);
+    }
+
+    public function test_attachment_is_added(): void
+    {
+        $file = tempnam(sys_get_temp_dir(), 'exhaust_mail_');
+        file_put_contents($file, 'report');
+        try {
+            $mailer = (new MailerWrapper())->addAttachment($file, 'report.txt');
+
+            $this->assertTrue($mailer->mailerObject->attachmentExists());
+            $this->assertSame([['filePath' => $file, 'fileName' => 'report.txt']], $mailer->attachments);
+        } finally {
+            unlink($file);
+        }
+    }
+
+    public function test_echoToCli_never_prints_the_credentials(): void
+    {
+        $mailer = (new MailerWrapper())
+            ->setSMTPServer('smtp.example.com')
+            ->setCredentials('user@example.com', 'top-secret')
+            ->addRecipient('Alice', 'alice@example.com')
+            ->setSubject('Hi');
+
+        ob_start();
+        $mailer->echoToCli('extra');
+        $out = (string) ob_get_clean();
+
+        $this->assertStringNotContainsString('top-secret', $out);
+        $this->assertStringNotContainsString('user@example.com', $out);
+        $this->assertStringContainsString('smtp.example.com', $out);
+        $this->assertStringContainsString('alice@example.com', $out);
+        $this->assertStringContainsString('extra', $out);
     }
 
     public function test_sentStatus_is_null_before_send(): void
     {
-        $mailer = new MailerWrapper();
-        $this->assertNull($mailer->getSentStatus());
-    }
-
-    // --- properties accessible without mailerObject ---
-
-    public function test_destinations_starts_empty(): void
-    {
-        $mailer = new MailerWrapper();
-        $this->assertIsArray($mailer->destinations);
-        $this->assertEmpty($mailer->destinations);
-    }
-
-    public function test_attachments_starts_empty(): void
-    {
-        $mailer = new MailerWrapper();
-        $this->assertIsArray($mailer->attachments);
-        $this->assertEmpty($mailer->attachments);
-    }
-
-    public function test_isSentToCopy_defaults_false(): void
-    {
-        $mailer = new MailerWrapper();
-        $this->assertFalse($mailer->isSentToCopy);
-    }
-
-    public function test_isSentToHiddenCopy_defaults_false(): void
-    {
-        $mailer = new MailerWrapper();
-        $this->assertFalse($mailer->isSentToHiddenCopy);
-    }
-
-    // --- methods that require a valid mailerObject are skipped ---
-
-    public function test_setSMTPServer_requires_mailerObject(): void
-    {
-        $this->markTestSkipped('MailerWrapper::__constructor typo leaves mailerObject null; fix the constructor name first.');
-    }
-
-    public function test_activateDebug_requires_mailerObject(): void
-    {
-        $this->markTestSkipped('MailerWrapper::__constructor typo leaves mailerObject null; fix the constructor name first.');
-    }
-
-    public function test_setSenderCredetials_requires_mailerObject(): void
-    {
-        $this->markTestSkipped('MailerWrapper::__constructor typo leaves mailerObject null; fix the constructor name first.');
-    }
-
-    public function test_addRecipient_requires_mailerObject(): void
-    {
-        $this->markTestSkipped('MailerWrapper::__constructor typo leaves mailerObject null; fix the constructor name first.');
-    }
-
-    public function test_send_requires_mailerObject(): void
-    {
-        $this->markTestSkipped('MailerWrapper::__constructor typo leaves mailerObject null; fix the constructor name first.');
+        $this->assertNull((new MailerWrapper())->getSentStatus());
     }
 }

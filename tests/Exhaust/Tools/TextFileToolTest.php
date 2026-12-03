@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace tests\Exhaust\Tools;
 
+use Exhaust\Support\Paths;
 use Exhaust\Tools\TextFileTool;
 use PHPUnit\Framework\TestCase;
 
@@ -205,5 +206,76 @@ final class TextFileToolTest extends TestCase
 
         // getFullPathToFile should return a non-empty string
         $this->assertIsString($tool->getFullPathToFile());
+    }
+
+    // --- where the file goes ---
+
+    public function test_relative_directory_is_resolved_from_the_app_root_not_the_web_root_or_cwd(): void
+    {
+        $root = sys_get_temp_dir() . '/exhaust_txt_' . uniqid();
+        mkdir($root);
+        Paths::setBase($root);
+        $_SERVER['DOCUMENT_ROOT'] = $root . '/public';
+        $cwd = getcwd();
+        chdir(sys_get_temp_dir());
+        try {
+            $tool = new TextFileTool(['fileFormat' => 'txt', 'directory' => 'storage/exports']);
+            $this->assertTrue($tool->createFile('report'));
+            $tool->addContent('line');
+            $this->assertTrue($tool->writeContentToFile());
+            $tool->closeFile();
+
+            $this->assertSame($root . '/storage/exports/report.txt', $tool->getFullPathToFile());
+            $this->assertSame('line', file_get_contents($root . '/storage/exports/report.txt'));
+            $this->assertDirectoryDoesNotExist($root . '/public');
+            $this->assertFileDoesNotExist(sys_get_temp_dir() . '/storage/exports/report.txt');
+        } finally {
+            chdir($cwd);
+            Paths::setBase(null);
+            unset($_SERVER['DOCUMENT_ROOT']);
+            exec('rm -rf ' . escapeshellarg($root));
+        }
+    }
+
+    public function test_default_directory_is_storage_temp(): void
+    {
+        $root = sys_get_temp_dir() . '/exhaust_txt_' . uniqid();
+        mkdir($root);
+        Paths::setBase($root);
+        try {
+            $tool = new TextFileTool();
+            $this->assertTrue($tool->createFile('x'));
+            $tool->closeFile();
+            $this->assertSame($root . '/storage/temp/x.txt', $tool->getFullPathToFile());
+            $this->assertFileExists($root . '/storage/temp/x.txt');
+        } finally {
+            Paths::setBase(null);
+            exec('rm -rf ' . escapeshellarg($root));
+        }
+    }
+
+    public function test_file_name_can_not_leave_the_directory(): void
+    {
+        $root = sys_get_temp_dir() . '/exhaust_txt_' . uniqid();
+        mkdir($root);
+        Paths::setBase($root);
+        try {
+            $tool = new TextFileTool();
+            $this->assertTrue($tool->createFile('../../public/x'));
+            $tool->closeFile();
+            $this->assertSame($root . '/storage/temp/x.txt', $tool->getFullPathToFile());
+            $this->assertFalse((new TextFileTool())->createFile('..'));
+        } finally {
+            Paths::setBase(null);
+            exec('rm -rf ' . escapeshellarg($root));
+        }
+    }
+
+    public function test_writing_before_createFile_returns_false(): void
+    {
+        $tool = new TextFileTool();
+        $tool->addContent('x');
+        $this->assertFalse($tool->writeContentToFile());
+        $this->assertSame('', $tool->getFullPathToFile());
     }
 }

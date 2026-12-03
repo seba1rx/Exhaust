@@ -2,6 +2,12 @@
 
 Checklists for apps that consume `seba1rx/exhaust`. Details of each change are in [CHANGELOG.md](CHANGELOG.md).
 
+## 1.3.1 → 1.3.2
+
+- [ ] `ZipTool::fileToZip()`: zips are now written to `storage/temp/`, not to `public/temp/`. Code that served the zip by its public URL must send it from a controller instead (e.g. a `->raw()` route). Delete the old `public/temp/` zips.
+- [ ] `TextFileTool` with a relative `directory`: files now go under the app root (`storage/temp/` by default), not under the web root or the working directory. Look for files your code reads back from `public/storage/...`.
+- [ ] Remove any use of `Exhaust\Mailer\ExhaustMailer`; build the message with `MailerWrapper` (`setCredentials()` instead of `setSenderCredetials()`).
+
 ## 1.2 → 1.3
 
 ### Tenancy (writes that used to run now throw)
