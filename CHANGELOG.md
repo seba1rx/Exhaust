@@ -1,28 +1,51 @@
 # Changelog
 
-## Unreleased
+## Unreleased (1.3.0)
+
+### Changed — check when upgrading
+
+Every item below changes what an existing app sees. The checklist is in [UPGRADE.md](UPGRADE.md#12--13).
+
+- **Tenancy writes are guarded** (Vesubio #9, #10, #11, #12): `BelongsToTenant` models now refuse, by throwing a `RuntimeException`, writes that 1.2 executed:
+  - `Model::insert()`, `insertOrIgnore()`, `insertGetId()` with a row of another tenant (rows without the column still get the current one);
+  - bulk update/delete without the tenant condition as a top-level AND, or with a top-level OR: `withoutGlobalScopes()->update()`, `allTenants()->delete()`, `getQuery()->orWhere(...)->delete()`;
+  - any write of the tenant column through a bulk update;
+  - `upsert()`, `insertUsing()`, `insertOrIgnoreUsing()` and `truncate()`, always (use `updateOrCreate()`, or `Tenant::withoutIsolation()` for maintenance);
+  - update, delete or increment of an instance loaded with another tenant; and an instance forged with another tenant's id now affects 0 rows instead of writing it;
+  - `attach`/`detach`/`sync`/`toggle`/`updateExistingPivot` of `belongsToMany`/`morphToMany` when the owning model does not resolve with its scope.
+  `Tenant::run()` now runs its callback isolated even inside `Tenant::withoutIsolation()`.
+- The default `error_log` line names the exception by its short class and masks database values (`QueryException [23000]: Duplicate entry '?' for key 'users.email'`); it no longer includes the SQL nor the bindings, and it ends with the `withContext()` data. Update log parsers that read the fully qualified class.
+- `run()` logs one warning when the app set its own exception handler (which `run()` bypasses since 1.2): register it with `ErrorResponder::addReporter()`.
+- Console commands that throw print the safe message and exit with 1, instead of Symfony's full error rendering; `-v` shows everything as before.
+- A JSON body whose top level is a list (`[1,2]`) is no longer merged into the payload as `0`, `1`... keys (and no longer makes `Request::toObject()` fail with a 500): read it with `json()`.
+- A legacy middleware that set `terminate_session` now sends the commands it had queued (dialog, redirect) instead of an empty answer.
+- `Commands::html($nodeId, '')` empties the element; it used to throw. `validateCommands()` now rejects `html` values that are not strings.
+- `make:*` writes into the directory of the app's `App\` namespace (from its composer.json: `App/` in the Engeen skeleton, it used to be `app/`), and `tenancy:audit` reads `<that dir>/Models`.
+- `RateLimit` keys by `Request::clientIp()`: behind `request.trusted_proxies` that is the real client, and IPv6 clients share their /64.
+- `engeen.js` sends `X-CSRF-Token` on non-GET requests when the page has `<meta name="csrf-token">`, and masks sensitive keys (password, token, ...) in its debug output.
+- Stubs: `debug.frontend` and `debug.database` start off; `eloquent.php` registers an event dispatcher, so model events and observers start firing in apps that copy it.
 
 ### Added
 
-- `Commands::clear($nodeId)`, and `Commands::html($nodeId, '')` is accepted: emptying an element is legitimate (it used to throw).
+- **Tenancy** (Vesubio #9–#12, E4b, E4c):
+  - `ScopedViaParent` (`const TENANT_PARENT`) isolates child tables without the tenant column through their parent: reads `whereHas(parent)`, update/delete restricted to `fk IN (own parents)` inside the statement, inserts and FK changes checked; it chains (desk → area → branch).
+  - `Tenant::withoutIsolation(fn, 'reason')` for deliberate cross-tenant work (mandatory reason), `Tenant::isolationSuspended()`, `Tenant::same()` (strict tenant comparison).
+  - `TenantSchema::parentKey()`, `foreignKey()` and `crossTenantRows()`: composite foreign keys `(fk, tenant) → parent (id, tenant)` so the database refuses cross-tenant children.
+  - `BelongsToTenant` works with `SoftDeletes`.
+- `Commands::clear($nodeId)`.
 - `Request::input($key)` and `Request::rawString($key)`: a field exactly as sent, without the payload casting (passwords, codes: `"007"`, `"1.50"`, `"TRUE"`).
 - `Support\Paths::appDir()`: the directory of the app's `App\` namespace, read from its composer.json.
-
-- **One error funnel** (Vesubio #28): `ErrorResponder::addReporter()` (reporters add up, after the `error_log` default), `dontReport()`, `withoutDefaultReporter()`, `withContext()`, public `report()`, `convertPhpErrors()` (warnings and notices become `ErrorException`, respecting `@`; deprecations logged once), and a one-time warning when the app set its own exception handler that `run()` bypasses.
-- `Exceptions\SafeMessage`: a database error as SQLSTATE plus driver message with values masked, without SQL nor bindings. Used by the default reporter and by console commands, which print it instead of the full error (`-v` shows everything) (Vesubio #14).
+- **One error funnel** (Vesubio #28): `ErrorResponder::addReporter()` (reporters add up, after the `error_log` default), `dontReport()`, `withoutDefaultReporter()`, `withContext()`, public `report()`, `convertPhpErrors()` (warnings and notices become `ErrorException`, respecting `@`; deprecations logged once).
+- `Exceptions\SafeMessage`: a database error as SQLSTATE plus driver message with values masked, without SQL nor bindings (Vesubio #14).
 - Response headers from SPA controllers: `Commands::header($name, $value)` (rejects line breaks), and `->noStore()` / group `'no_store' => true` for `Cache-Control: no-store, private` on the route's answers, errors included (Vesubio #15).
 - **Login and session hardening** (Vesubio #13, #16, #17, #18, #19, #21):
   - `Security\Password`: bcrypt that refuses passwords over 72 bytes instead of truncating them.
   - `Security\LoginThrottle`: counts the attempt before the password check (at most N verifications under concurrency), a block never extends itself, hashed keys, optional per-IP limit.
   - `Http\ClientIp` and `Request::clientIp()`: `X-Forwarded-For` only behind `request.trusted_proxies`; IPv4-mapped addresses normalized, IPv6 grouped by /64 for limits.
-  - CSRF: `Security\Csrf` (session token, `metaTag()`), the `VerifyCsrfToken` middleware (alias `csrf`) and `request.csrf`; `engeen.js` sends `X-CSRF-Token` from the meta tag. 419 on mismatch.
+  - CSRF: `Security\Csrf` (session token, `metaTag()`), the `VerifyCsrfToken` middleware (alias `csrf`) and `request.csrf` (off by default); 419 on mismatch.
   - `Security\CredentialVersion` and the `RequireCredentialVersion` middleware end the sessions opened before a password change.
-  - `engeen.js` masks sensitive keys in its debug output (`Engeen.redact()`, `Engeen.redactKeys`).
+  - `Engeen.redact()`, `Engeen.redactKeys`, `Engeen.setCsrfToken()`.
 - `App::onResponse()`: hooks that see every response, also error answers, and may replace it (Vesubio #27).
-
-### Changed — check when upgrading
-
-- `RateLimit` keys by `Request::clientIp()`: behind `request.trusted_proxies` that is the real client, and IPv6 clients share their /64.
 
 ### Deprecated
 
@@ -30,11 +53,8 @@
 
 ### Fixed
 
-- `make:*` wrote into `app/` and `tenancy:audit` read `app/Models`, but the Engeen skeleton uses `App/`: both now follow the app's composer.json.
 - `validateCommands()` rejected every `dialog` with `timer.callback` (it checked an undefined variable).
-- A JSON body whose top level is a list (`[1,2]`) made `Request::toObject()` fail with a `TypeError` (500). A list is no longer merged into the payload as `0`, `1`... keys; read it with `json()`.
-- A legacy middleware that set `terminate_session` threw away the commands it had queued (dialog, redirect): they are now sent.
-- Stubs: `debug.frontend` and `debug.database` start off; `eloquent.php` registers an event dispatcher, without which Eloquent model events and observers never fire.
+- `BelongsToTenant` let a forged instance (`exists = true` with another tenant's id) update or delete that tenant's row, and `Model::insert()` write any tenant: instance writes skip the global scope. See "Changed".
 
 ## 1.2.1 (2026-11-30)
 

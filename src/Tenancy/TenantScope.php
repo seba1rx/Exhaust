@@ -34,6 +34,9 @@ class TenantScope implements Scope
      */
     public function apply(Builder $builder, Model $model): void
     {
+        if (Tenant::isolationSuspended()) {
+            return;
+        }
         $tenant = Tenant::id();
         if ($tenant === null) {
             throw new TenantNotResolvedException(sprintf(

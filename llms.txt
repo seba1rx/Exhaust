@@ -36,6 +36,7 @@ Controllers receive the path params in declaration order, then the payload array
 - `app()->render($tpl, $ctx)` renders a template.
 - `app()->handle(): Response` runs the request and returns the response without sending it (useful in tests).
 - `maintenanceResponse()` / `constructionResponse()` return a 503 with `Retry-After`.
+- `app()->onResponse(fn (Response $r, Request $q) => ...)` sees every response before it is sent, error answers included; returning a `Response` replaces it.
 
 **`config('a.b', $default)`**: dot notation over `app()->conf`. **`env('KEY')`**: comes from illuminate/support and works because `vlucas/phpdotenv` is a dependency. Do not define your own `env()`.
 
@@ -49,18 +50,20 @@ $r->get('/reports', [Reports::class, 'index'])->readOnlySession();              
 ```
 - **Methods:** `get`, `post`, `put`, `patch` and `delete`; the old `register*Route` names still work.
 - **Route types:** `->api()` (JSON errors), `->raw()` (text errors) and `->type()`.
-- **Middlewares:** `->middleware()` runs route middlewares through `Http\Pipeline`. `->middlewares()` is the legacy form, run by the app's base Controller.
+- **Middlewares:** `->middleware()` runs route middlewares through `Http\Pipeline`. `->middlewares()` is the legacy form, run by the app's base Controller; when one of those sets `terminate_session`, the commands it queued (dialog, redirect) are sent.
+- **No cache:** `->noStore()` (or group `'no_store' => true`) sends `Cache-Control: no-store, private` on every answer of the route, errors included.
 - **Matching** is deterministic: the route with the most literal segments wins (`/users/me` beats `/users/{id}`). On a tie, the first declared route wins.
 - **Ambiguous routes:** two routes are ambiguous if they are compatible at every position and have the same number of literal segments. `new Router($routes)` throws `AmbiguousRoutesException` when it finds such a pair. `App::init()` only runs that check with `routing.check_ambiguity` or `debug.backend`; in CI, run `bin/engeen route:check`.
 - **`route:cache`:** refuses closures and middleware instances in a route's pipeline. The cache is invalidated by the mtime and size of `routes.php` and the files it includes. Side effects in `routes.php`, such as `Pipeline::alias()`, do not run when the cache is used, so they belong in the bootstrap.
 
 **Commands (SPA, static class):**
-- `Commands::html($id, $html)`, `log($type, $text)`, `dialog($type, $options)`, `assignValue()`, `echo()`, `apiResponse()`.
+- `Commands::html($id, $html)` (`''` empties the element, as does `clear($id)`), `log($type, $text)`, `dialog($type, $options)`, `assignValue()`, `echo()`, `apiResponse()`.
 - `script($js, replace: false)` **accumulates**: several calls run in order.
 - `includeScript($url|[$urls])` and `includeCss(...)`: `engeen.js` loads these files in order, once per page, before running the other commands of the same response.
 - `Commands::all()` / `getCommands()`.
 - `Commands::toResponse(422)` sends the commands with another status.
-- `Commands::reset()` clears the queued commands.
+- `Commands::header($name, $value)` adds a response header (line breaks are refused).
+- `Commands::reset()` clears the queued commands and headers.
 
 **Response:**
 - Builders: `Response::json($data, $status, $headers, $flags)`, `text()`, `html()`, `noContent()`, `redirect()`, `error($status, $msg, $details, $requestId)`.
@@ -73,7 +76,9 @@ $r->get('/reports', [Reports::class, 'index'])->readOnlySession();              
 - Client hints: `wantsJson()`, `isAsync()` (true for `X-Requested-With` set to `xmlhttprequest` or `fetch`), `isNavigation()`.
 - Route data: `id()` (the request id), `routeParam()`, `route`, `attributes`.
 - `Request::create($method, $uri, $headers, $body)` builds a request without superglobals.
-- **Payload casting:** `"42"` becomes int, `"1.5"` becomes float, `"TRUE"`/`"FALSE"` become bool. `"007"` and very large numbers stay strings. JSON `null` stays `null`; the opt-in flag `request.legacy_null_as_empty_string` turns it into `""`. Nested arrays are kept.
+- **Payload casting:** `"42"` becomes int, `"1.5"` becomes float, `"TRUE"`/`"FALSE"` become bool. `"007"` and very large numbers stay strings. JSON `null` stays `null`; the opt-in flag `request.legacy_null_as_empty_string` turns it into `""`. Nested arrays are kept. A JSON body whose top level is a list (`[1,2]`) is not merged into the payload: read it with `json()`.
+- **Uncast values:** `input($key, $default)` returns a field exactly as sent; `rawString($key)` returns it only when it is a string. Read passwords, codes and amounts with them, never from the cast payload.
+- `clientIp()`: `X-Forwarded-For` is honored only behind `request.trusted_proxies` (see `Http\ClientIp`).
 
 ---
 
@@ -106,10 +111,7 @@ Other `ErrorResponder` methods:
 - `respond()`: reports every status of 500 or more.
 - `forStatus()`: never reports.
 - `addReporter(fn ($e, $request, $context) => ...)`: plugs in Sentry or another reporter; reporters add up, after the `error_log` default (`withoutDefaultReporter()` turns it off). `dontReport(...)`, `withContext(fn () => [...])`, `report($e)` for errors you catch, `convertPhpErrors()` for warnings. `reportUsing()` is deprecated: it replaces every reporter.
-- Logs and the console never print SQL nor bindings: `SafeMessage::of($e)`.
-- Security helpers: `Password` (bcrypt, refuses > 72 bytes), `LoginThrottle` (count before verify), `Request::clientIp()` (`request.trusted_proxies`), `Csrf` + `VerifyCsrfToken`/`request.csrf` (419; engeen.js sends `X-CSRF-Token` from `<meta name="csrf-token">`), `CredentialVersion` + `RequireCredentialVersion`. Read passwords with `Request::rawString()`, never from the cast payload.
-- `Commands::header($name, $value)` adds a response header from an SPA controller; `->noStore()` (or group `'no_store' => true`) sends `Cache-Control: no-store, private`.
-- `app()->onResponse(fn (Response $r, Request $q) => ...)` sees every response before it is sent.
+- Logs and the console never print SQL nor bindings: `SafeMessage::of($e)` (short class, SQLSTATE, driver message with quoted values masked). A console command that throws prints that message and exits with 1; `-v` shows the full error.
 - `use(ResponseFormat, ErrorRendererBlueprint)`: replaces the renderer of one format.
 - `reset()`: restores the defaults (use it in tests).
 
@@ -121,6 +123,17 @@ Status reference:
 - **500**: an unexpected `Throwable`.
 
 The app's NotFound controller is configurable with `Router::setNotFoundController()` or `routing.not_found_controller`; if it returns a `Response`, that response is sent as is.
+
+---
+
+## Security and login
+
+- `Security\Password`: `hash()` (bcrypt, cost 12), `verify()`, `needsRehash()`. Passwords over 72 bytes are refused (`hash()` throws, `verify()` returns false) instead of being truncated by bcrypt.
+- `Security\LoginThrottle(maxAttempts, decaySeconds, maxPerIp?, scope, store?)`: `attempt($identifier, $ip)` counts the attempt **before** the password check and returns `null` when blocked (so N concurrent requests verify at most N passwords); call `->succeeded()` on the returned `LoginAttempt` after a valid login. Keys are hashed; a block never extends itself. `retryAfter()`, `clear()`.
+- `Http\ClientIp::of($request)` / `Request::clientIp()`: the right-most hop that is not a trusted proxy; `ClientIp::bucket()` groups IPv6 by /64 (used by `RateLimit`).
+- CSRF: `Security\Csrf::token()` (kept in the session; throws without one), `rotate()`, `metaTag()`. The `VerifyCsrfToken` middleware (alias `csrf`) or `request.csrf = true` (every SPA route) answer **419** when the `X-CSRF-Token` header (or `_token` field) does not match on POST/PUT/PATCH/DELETE. `engeen.js` sends the header from `<meta name="csrf-token">`; `Engeen.setCsrfToken()` after a rotation.
+- `Security\CredentialVersion::remember($version)` at login and the `RequireCredentialVersion(fn ($userId) => $currentVersion)` middleware: sessions opened before a password change (or of a deleted user) are terminated with a 401.
+- `engeen.js` masks sensitive keys (`Engeen.redactKeys`, `Engeen.redact()`) in its debug output.
 
 ---
 
@@ -138,7 +151,7 @@ On readonly routes the lock is released **before the route middlewares and the c
 
 ## Server-to-server, queues and tooling
 
-- **Route middlewares** (`RouteMiddlewareBlueprint::handle(Request, Closure $next): mixed`): `ApiToken` (`token`), `HmacSignature` (`hmac`, secret resolved per request), `RateLimit` (`throttle:60,60`), `IpAllowlist` (`ip:10.0.0.0/8`), `Idempotent` (`idempotent:Idempotency-Key`), `Tenancy\ResolveTenant`. Register more aliases with `Pipeline::alias()`; `Pipeline::resetAliases()` restores the defaults.
+- **Route middlewares** (`RouteMiddlewareBlueprint::handle(Request, Closure $next): mixed`): `ApiToken` (`token`), `HmacSignature` (`hmac`, secret resolved per request), `RateLimit` (`throttle:60,60`), `IpAllowlist` (`ip:10.0.0.0/8`), `Idempotent` (`idempotent:Idempotency-Key`), `VerifyCsrfToken` (`csrf`), `RequireCredentialVersion`, `Tenancy\ResolveTenant`. `RateLimit` keys by `Request::clientIp()`. Register more aliases with `Pipeline::alias()`; `Pipeline::resetAliases()` restores the defaults.
 - **Queues:**
   - Jobs extend `Queue\Job` (`$tries`, `$timeout`, `$queue`, `backoff()`, `uniqueKey()`, `failed()`) and are pushed with `Queue::push()`.
   - Drivers: `DatabaseQueue` (`FOR UPDATE SKIP LOCKED`) and `MemoryQueue`. In tests, `Queue::fake()` and `Queue::pushed()`.
@@ -156,12 +169,40 @@ On readonly routes the lock is released **before the route middlewares and the c
 - **Migrations:** extend `DB\Migrations\Migration` and use `$this->schema()`. They run on Illuminate's Migrator.
 - **Scheduler:** `Scheduling\Schedule`, with cron expressions, `everyMinutes()`, `dailyAt()`, `timezone()`, `when()` and `withoutOverlapping()`.
 - **HTTP client:** `Http\Client\Http::client()->baseUrl()->withOAuth(new ClientCredentials(...))->retry(3, 500)`. It honors `Retry-After` and redacts secrets in its logs. In tests, `Http::fake()`. Platform adapters can be registered in a `Support\DriverManager`.
-- **Multitenancy:** `Tenancy\Tenant::set()`/`id()`/`run()`. The `BelongsToTenant` trait scopes queries and **throws when no tenant is set**; use `Model::allTenants()` to query across tenants on purpose.
+- **Multitenancy:** see the section below.
 - **Security:** `Security\Crypt` (AES-256-GCM; `APP_KEY=kid:base64:...`, older keys in `APP_KEYS_OLD`). Eloquent casts `Casts\Encrypted` and `EncryptedArray`, the `HidesEncryptedAttributes` trait, and `Redactor` to mask secrets.
 - **Config and logs:** `Config\Env::load($dir, required: [...])` has opt-in required variables; without `APP_ENV`, `Env::environment()` returns `production`. `Config::load()` and `Config::cache()`. Logging: `Logging\Log::channel()` (`JsonLogger`, one JSON line per entry), `LogContext` (adds `request_id` and the tenant), `AuditLog`.
 - **Health:** `/health` and `/ready` are added unless the app defines those paths. Add readiness checks with `Health::check('name', fn () => true|string)`.
 - **Testing:** the `Testing\InteractsWithHttp` trait gives `http()`, `json()`, `signed()` and `assertTenantScoped()`. Errors use the JSON format of 1.1 unless `$negotiateErrorFormat = true`. Also `TestResponse` and `InteractsWithDatabase::migrateFresh()`.
-- **Paths:** use `Support\Paths::base()`, `config()` and `storage()`. The app root comes from `APP_ROOT`, then the parent of `DOCUMENT_ROOT`, then the current directory. Never reach app files with `__DIR__`, because this package lives in `vendor/`.
+- **Paths:** use `Support\Paths::base()`, `config()`, `storage()` and `appDir()` (the directory of the app's `App\` namespace, from its composer.json; `make:*` and `tenancy:audit` use it). The app root comes from `APP_ROOT`, then the parent of `DOCUMENT_ROOT`, then the current directory. Never reach app files with `__DIR__`, because this package lives in `vendor/`.
+
+---
+
+## Multitenancy
+
+`Tenancy\Tenant::set()`/`id()`/`require()`/`run($id, fn)`; the `ResolveTenant` middleware sets it from the session. Never take the tenant from the payload or the URL. Jobs capture it when pushed and the worker restores it.
+
+**Tables with the tenant column:** `use BelongsToTenant;` (`const TENANT_COLUMN`, default `empresa_id`).
+- Reads are scoped (`WHERE table.empresa_id = ?`); with no tenant set the query **throws**, it never returns every company.
+- Writes are guarded in the model's base query builder (`TenantQueryBuilder`), so they hold without model events and on paths that skip the scope (`Model::insert()`, `toBase()`, `withoutGlobalScopes()`, relations):
+  - new rows get the current tenant; a row with another tenant throws;
+  - the tenant column can not change;
+  - update/delete of an instance carries `AND empresa_id = <current>`: a forged instance (another tenant's id) affects 0 rows, and one loaded with another tenant throws;
+  - bulk update/delete must have the tenant condition as a top-level AND (`withoutGlobalScopes()->update()` throws);
+  - upsert, `insertUsing` (INSERT ... SELECT) and truncate are refused: use `updateOrCreate()`.
+- `Model::allTenants()` reads across tenants; writes through it are refused.
+- `belongsToMany` pivot writes (`attach`, `sync`, `detach`) require the owning model to resolve with its scope.
+
+**Child tables without the tenant column:** `use ScopedViaParent;` with `const TENANT_PARENT = 'branch'` (name of the belongsTo relation). The parent uses `BelongsToTenant` or `ScopedViaParent`, so isolation chains (desk → area → branch).
+- Reads: `whereHas(parent)`, fail-closed.
+- Writes (`ChildQueryBuilder`): update/delete get `fk IN (SELECT key FROM parent <scoped>)` added to the statement itself, so another tenant's rows are 0 rows; inserts and FK changes require a parent of the current tenant; upsert, `insertUsing` and truncate are refused.
+- Never read or write a child by its id alone: resolve the parent with its scope first.
+
+**Deliberate cross-tenant work** (provisioning, maintenance, reports): `Tenant::withoutIsolation(fn () => ..., 'reason')` suspends scopes and guards; the reason is mandatory, so every bypass can be found.
+
+**Database-level guarantee** (`TenantSchema`, in migrations): `parentKey($table)` adds the unique `(id, empresa_id)` on the parent; `foreignKey($table, 'branch_id', 'branches')` adds the composite FK `(branch_id, empresa_id) → branches (id, empresa_id)`, so MySQL refuses a child of another tenant's parent. Run `crossTenantRows($db, 'orders', 'branch_id', 'branches')` first (it must be 0). `ON DELETE SET NULL` is refused (the tenant column is NOT NULL).
+
+Not covered: reads through `toBase()`/`getQuery()`, raw SQL and `DB::table()`. Cache, idempotency, rate limit and log keys with company data must carry the tenant. `bin/engeen tenancy:audit` lists models whose table has the column but no trait.
 
 ---
 
@@ -210,10 +251,10 @@ src/
 ├── Contracts/               interfaces (*Blueprint)
 ├── Controllers/Manager.php  internal framework docs landing (not a base controller)
 ├── DB/                      DatabaseHandler, pool, Migrations/ (Migration, MigrationRunner)
-├── Exceptions/              HttpException + subclasses, ErrorResponder, HttpError, ErrorOptions, Renderers/, handler.php, ExceptionRenderer (1.1 adapter)
+├── Exceptions/              HttpException + subclasses, ErrorResponder, SafeMessage, HttpError, ErrorOptions, Renderers/, handler.php, ExceptionRenderer (1.1 adapter)
 ├── Facades/Templating/      Twig, Piston, Smarty, Blade, Plates
 ├── Health/                  Health, HealthController
-├── Http/                    Pipeline, ContentNegotiator, ResponseFormat, Middleware/, Client/ (HttpClient, OAuth/)
+├── Http/                    Pipeline, ContentNegotiator, ResponseFormat, ClientIp, Middleware/ (incl. VerifyCsrfToken, RequireCredentialVersion), Client/ (HttpClient, OAuth/)
 ├── Idempotency/             Idempotency, cache and database stores
 ├── Logging/                 Logger, JsonLogger, Log, LogContext, AuditLog, CliLog, TxtLog
 ├── Mailer/                  MailerWrapper (PHPMailer)
@@ -223,10 +264,10 @@ src/
 ├── Response/                Commands (SPA, static), Response
 ├── Routing/                 Route, Router, AmbiguityDetector, AmbiguousRoutesException, RouteCache
 ├── Scheduling/              Schedule, Event, CronExpression
-├── Security/                Crypt, Casts/, Redactor, HidesEncryptedAttributes
+├── Security/                Crypt, Casts/, Redactor, HidesEncryptedAttributes, Password, LoginThrottle, Csrf, CredentialVersion
 ├── Session/                 ExhaustSessionAdmin, SessionReopenException
-├── Support/                 Paths, DriverManager
-├── Tenancy/                 Tenant, BelongsToTenant, TenantScope, ResolveTenant
+├── Support/                 Paths (base, config, storage, appDir), DriverManager
+├── Tenancy/                 Tenant, BelongsToTenant, TenantScope, TenantQueryBuilder, ScopedViaParent, ViaParentScope, ChildQueryBuilder, ParentScopedBelongsToMany, TenantSchema, ResolveTenant
 ├── Testing/                 InteractsWithHttp, TestResponse, InteractsWithDatabase
 ├── TemplateEngine/Piston.php
 ├── Tools/                   CastingTool, StringTool, MinifyTool, ...

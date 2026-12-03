@@ -1074,10 +1074,61 @@ class Order extends Model
 
 Tenant::set($empresaId);       // or the ResolveTenant middleware
 Order::all();                  // WHERE orders.empresa_id = ?
-Order::allTenants()->count();  // deliberate cross-tenant query
+Order::allTenants()->count();  // deliberate cross-tenant read
 ```
 
-A query on a tenant model with no tenant set **throws** instead of returning every company's rows. New rows get the tenant automatically, and changing it is refused. `php bin/engeen tenancy:audit` lists models whose table has the column but no trait.
+A query on a tenant model with no tenant set **throws** instead of returning every company's rows. `php bin/engeen tenancy:audit` lists models whose table has the column but no trait.
+
+Writes are guarded in the model's query builder, so they hold also for `Model::insert()`, `toBase()`, `withoutGlobalScopes()` and relations, with or without model events:
+
+- New rows get the current tenant; a row that names another tenant throws. The tenant column can not change.
+- Updating or deleting an instance adds `AND empresa_id = <current>`: an instance forged with another company's id affects 0 rows.
+- A bulk update or delete without the tenant condition throws (`Order::query()->withoutGlobalScopes()->update(...)`), and so does any write through `allTenants()`.
+- `upsert()`, `insertUsing()` (INSERT ... SELECT) and `truncate()` are refused: `ON DUPLICATE KEY` could overwrite another company's row. Use `updateOrCreate()`.
+- `belongsToMany` pivot writes (`attach`, `sync`, `detach`) need an owning model that resolves with its scope.
+
+### Child tables
+
+A table without the tenant column is isolated through its parent:
+
+```php
+class Area extends Model
+{
+    use \Exhaust\Tenancy\ScopedViaParent;
+    const TENANT_PARENT = 'branch';          // the belongsTo relation to the parent
+
+    public function branch(): BelongsTo { return $this->belongsTo(Branch::class); }
+}
+```
+
+Reads become `whereHas('branch')`, and the parent may itself use `ScopedViaParent` (desk → area → branch). Updates and deletes get `branch_id IN (branches of the current tenant)` added to the statement itself, so another company's rows are 0 rows even through a forged parent or `withoutGlobalScopes()`. Inserts and FK changes require a parent of the current tenant. Never read or write a child by its id alone: resolve the parent first.
+
+### Deliberate cross-tenant work
+
+```php
+Tenant::withoutIsolation(fn () => Branch::query()->update(['plan' => 'pro']), 'plan migration');
+```
+
+Scopes and guards are suspended inside the callback; the reason is mandatory, so every bypass can be found with a search.
+
+### Database-level guarantee
+
+A composite foreign key that includes the tenant column makes MySQL itself refuse a child that points to another company's parent:
+
+```php
+// parent migration
+TenantSchema::parentKey($table);                                   // unique (id, empresa_id)
+
+// child migration (the child has empresa_id too)
+if (TenantSchema::crossTenantRows($db, 'orders', 'branch_id', 'branches') > 0) {
+    throw new RuntimeException('fix the cross-tenant orders first');
+}
+TenantSchema::foreignKey($table, 'branch_id', 'branches');         // (branch_id, empresa_id) → branches (id, empresa_id)
+```
+
+`ON DELETE SET NULL` is refused (MySQL would have to null the tenant column too). Check with `EXPLAIN` that MySQL does not combine the two indexes with `index_merge` under `SELECT ... FOR UPDATE`, which would lock more rows.
+
+Not covered: reads through `toBase()`/`getQuery()`, raw SQL and `DB::table()`.
 
 ## Encryption and secrets
 

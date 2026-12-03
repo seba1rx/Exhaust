@@ -2,6 +2,39 @@
 
 Checklists for apps that consume `seba1rx/exhaust`. Details of each change are in [CHANGELOG.md](CHANGELOG.md).
 
+## 1.2 → 1.3
+
+### Tenancy (writes that used to run now throw)
+
+- [ ] Search for `upsert(`, `insertUsing(`, `insertOrIgnoreUsing(` and `truncate(` on tenant models: they are refused. Use `updateOrCreate()`, or wrap maintenance code in `Tenant::withoutIsolation(fn () => ..., 'reason')`.
+- [ ] Search for writes through `allTenants()`, `withoutGlobalScopes()`, `withoutGlobalScope(TenantScope::class)`, `toBase()` and `getQuery()`: a bulk update/delete needs the tenant condition (the model's scope gives it), and no top-level `orWhere()`/`whereNot()`. Cross-tenant jobs (provisioning, migrations of data, admin tools) go inside `Tenant::withoutIsolation()`.
+- [ ] `Model::insert([...])` with an explicit tenant column must use the current tenant; rows without it get it filled.
+- [ ] Code that changes the tenant of a row, or writes another company's row through a loaded instance, now throws. Seeders and fixtures that create rows for several tenants: `Tenant::run($id, fn () => ...)` per tenant, or `withoutIsolation()`.
+- [ ] `attach`/`sync`/`detach` on a `belongsToMany`/`morphToMany` of a tenant model need an owning model of the current tenant. The related ids are not checked: validate ids that come from the payload.
+- [ ] Code that calls `Tenant::run()` inside `withoutIsolation()` and expected the bypass to go on inside it: `run()` is isolated now.
+- [ ] Optional: child tables without the tenant column can drop app-level guards in favour of `ScopedViaParent`, and migrations can add `TenantSchema::foreignKey()` after `crossTenantRows()` returns 0.
+
+### Errors and logs
+
+- [ ] Log parsers, alerts and dashboards that match the fully qualified exception class in the `error_log` line: it is the short class now, and database errors read `QueryException [SQLSTATE]: message` with values masked.
+- [ ] If the app wraps `reportUsing()` or keeps a `set_exception_handler()` / `set_error_handler()` for Sentry or logs, move it to `ErrorResponder::addReporter()` and `ErrorResponder::convertPhpErrors()`. `reportUsing()` is deprecated and turns off the `error_log` default.
+- [ ] Scripts that parse the output of a failing `bin/engeen` command: it prints one safe line and exits with 1; add `-v` for the full error.
+
+### Requests and commands
+
+- [ ] Clients that POST a JSON list (`[...]`) and controllers that read it from the payload as `$payload[0]`: read `app()->request->json()`.
+- [ ] Legacy middlewares that set `terminate_session`: the commands they queued are now sent. Check that they queue what the user should see (a dialog, a redirect).
+- [ ] Code that caught the exception of `Commands::html($id, '')`: it now empties the element (`Commands::clear($id)` says it better).
+- [ ] Read passwords and codes with `Request::rawString()` / `input()`, not from the cast payload (`"007"`, `"TRUE"`).
+- [ ] Behind a load balancer or proxy, set `request.trusted_proxies` (CIDRs): `RateLimit` and `clientIp()` then use the real client. Without it nothing changes for IPv4; IPv6 clients now share a limit per /64.
+
+### Stubs and front end
+
+- [ ] Copy the new `resources/js/engeen.js` to `public/`. To turn on CSRF: add `<?= Exhaust\Security\Csrf::metaTag() ?>` (or the template equivalent) to the shell, then `"request" => ["csrf" => true]` (or the `csrf` middleware on the routes). API clients keep working: `api`/`raw` routes are not checked by `request.csrf`.
+- [ ] Copy the new keys of `stubs/config/config.php`: `request.csrf`, `request.trusted_proxies`.
+- [ ] `stubs/config/eloquent.php` registers an event dispatcher: once copied, model events and observers that never fired start firing. Review them before copying.
+- [ ] `make:*` now writes into the directory of the `App\` namespace of composer.json (`App/` in the skeleton). Move files that 1.2 created in `app/` if the app's namespace points to `App/`.
+
 ## 1.1 → 1.2
 
 ### Routes
