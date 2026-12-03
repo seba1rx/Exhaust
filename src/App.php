@@ -21,6 +21,7 @@ use Exhaust\DB\DBConnection\DatabaseHandler;
 use Exhaust\Exceptions\ErrorOptions;
 use Exhaust\Exceptions\ErrorResponder;
 use Exhaust\Exceptions\ForbiddenHttpException;
+use Exhaust\Exceptions\Renderers\HtmlErrorRenderer;
 use Exhaust\Http\ContentNegotiator;
 use Exhaust\Http\ResponseFormat;
 use Exhaust\Health\Health;
@@ -30,7 +31,7 @@ use Exhaust\Logging\LogContext;
 use Exhaust\Logging\Log;
 use Exhaust\Contracts\ReleasableSessionBlueprint;
 
-final class App extends Singleton
+final class App extends Singleton implements \JsonSerializable
 {
     /**
      * Identifier for the app instance
@@ -94,6 +95,49 @@ final class App extends Singleton
     private array $responseHooks = [];
 
     /**
+     * What json_encode(app()) prints: only the app id. $conf holds the database and mail
+     * passwords and $dbLink the connection, so a view that dumps app() must not reveal them.
+     *
+     * @return array{appid: string|null}
+     */
+    public function jsonSerialize(): array
+    {
+        return ['appid' => $this->appid ?? null];
+    }
+
+    /**
+     * What var_dump()/print_r() show: everything but the configuration and the database link
+     * (read the configuration with conf()).
+     *
+     * @return array<string, mixed>
+     */
+    public function __debugInfo(): array
+    {
+        $info = get_object_vars($this);
+        foreach (['conf', 'dbLink'] as $hidden) {
+            if (array_key_exists($hidden, $info)) {
+                $info[$hidden] = '[hidden]';
+            }
+        }
+        return $info;
+    }
+
+    /**
+     * Builds the database link that App::init() stores in $dbLink, without connecting.
+     *
+     * The DatabaseHandler is a PHP 8.4 lazy proxy: the connection is opened the first time
+     * the link is used (a method call or a property such as ->link), so requests that never
+     * touch the database neither connect nor log a refused connection.
+     *
+     * @return DatabaseHandler an uninitialized lazy proxy of the default connection
+     */
+    public static function databaseLink(): DatabaseHandler
+    {
+        return (new \ReflectionClass(DatabaseHandler::class))
+            ->newLazyProxy(static fn (): DatabaseHandler => new DatabaseHandler());
+    }
+
+    /**
      * Initialize values or properties in the singleton instance
      *
      * @return void the request, router, DB link and (unless headless) template engine are ready
@@ -108,8 +152,8 @@ final class App extends Singleton
         $this->request = new Request();
         LogContext::set('request_id', $this->request->id());
 
-        ## DB link
-        $this->dbLink = new DatabaseHandler();
+        ## DB link (connects on first use, not on every request)
+        $this->dbLink = self::databaseLink();
 
         ## router (requires the routes defined for this app)
         $this->router = $this->loadRouter();
@@ -262,19 +306,13 @@ final class App extends Singleton
      */
     private function checkconf(): void
     {
-        $templateExhaustToUse = $this->conf->template_engine->use;
         $tplConfig = $this->conf->template_engine->configuration;
-        if($templateExhaustToUse == "twig"){
-            // check the twig parameters:
-            // remove the starting slash for convenience to use it concatenating it with a readable slash in in a string in bootstrap.php
-            if(str_starts_with($tplConfig->pathToTemplates, "/")){
-                $tplConfig->pathToTemplates = ltrim($tplConfig->pathToTemplates, "/");
+        // the config/templating/*.php files build "{$base_path}/{$path}": drop the leading slash
+        // of every template path (any engine) so the result has no "//"
+        foreach (['pathToTemplates', 'pathToFrameworkTemplates', 'pathToCompilation', 'pathToCache'] as $key) {
+            if (isset($tplConfig->$key) && is_string($tplConfig->$key)) {
+                $tplConfig->$key = ltrim($tplConfig->$key, "/");
             }
-            if(str_starts_with($tplConfig->pathToCompilation, "/")){
-                $tplConfig->pathToCompilation = ltrim($tplConfig->pathToCompilation, "/");
-            }
-        }elseif($templateExhaustToUse == "piston"){
-            // TODO
         }
     }
 
@@ -346,12 +384,12 @@ final class App extends Singleton
     /**
      * Builds the "under maintenance" answer without sending it (see enMantencion()).
      *
-     * Browsers get the CURTAINS/maintainance.html template; async, JSON and
-     * other clients get the 503 error in their format.
+     * Browsers get the resources/html_curtains/maintainance.html curtain (see
+     * unavailableResponse()); async, JSON and other clients get the 503 error in their format.
      *
      * @param int|null $retryAfter seconds for Retry-After; null reads maintenance.retry_after
      * @return Response
-     * @throws LogicException when the curtain must be rendered and there is no template engine
+     * @throws \Throwable whatever the curtain throws
      */
     public function maintenanceResponse(?int $retryAfter = null): Response
     {
@@ -361,9 +399,11 @@ final class App extends Singleton
     /**
      * Builds the "under construction" answer without sending it (see enConstruccion()).
      *
+     * Browsers get the resources/html_curtains/construction.html curtain.
+     *
      * @param int|null $retryAfter seconds for Retry-After; null reads maintenance.retry_after
      * @return Response
-     * @throws LogicException when the curtain must be rendered and there is no template engine
+     * @throws \Throwable whatever the curtain throws
      */
     public function constructionResponse(?int $retryAfter = null): Response
     {
@@ -371,13 +411,20 @@ final class App extends Singleton
     }
 
     /**
-     * Builds a 503 answer: the curtain template for browsers, the negotiated error otherwise.
+     * Builds a 503 answer: the curtain for browsers, the negotiated error otherwise.
      *
-     * @param string $curtain file inside CURTAINS
-     * @param string $message client-safe message for non-HTML formats
+     * The curtain is a PHP file run like the error curtains (HtmlErrorRenderer), never
+     * through the template engine (Twig refused its absolute path). It sees $status (503),
+     * $message, $retryAfter (int|null), $request and $conf. Looked up in CURTAINS when the
+     * app defines it, then in resources/html_curtains/; without one the body is a minimal
+     * <h1>503 Service Unavailable</h1>. Being run as PHP, a curtain that starts with <?xml fails
+     * when short_open_tag is On: print that line with <?= '<?xml ...?>' ?>.
+     *
+     * @param string $curtain file name, e.g. maintainance.html
+     * @param string $message client-safe message
      * @param int|null $retryAfter seconds for Retry-After; null reads maintenance.retry_after
      * @return Response
-     * @throws LogicException when the curtain must be rendered and there is no template engine
+     * @throws \Throwable whatever the curtain throws (its buffer is discarded)
      */
     private function unavailableResponse(string $curtain, string $message, ?int $retryAfter): Response
     {
@@ -392,7 +439,55 @@ final class App extends Singleton
             return ErrorResponder::forStatus(503, $this->request, $message, $headers, $options);
         }
 
-        return $this->sendHTTPResponse($this->render(CURTAINS . '/' . $curtain), 503)->withHeaders($headers);
+        $file = self::findUnavailableCurtain($curtain);
+        $html = $file === null
+            ? HtmlErrorRenderer::minimal(503)
+            : self::runUnavailableCurtain($file, $message, $retryAfter, $this->request, $this->conf ?? null);
+
+        return Response::html($html, 503)->withHeaders($headers);
+    }
+
+    /**
+     * Finds a maintenance/construction curtain.
+     *
+     * @param string $name file name, e.g. maintainance.html
+     * @return string|null absolute path, null when the app has none
+     */
+    private static function findUnavailableCurtain(string $name): ?string
+    {
+        $dirs = defined('CURTAINS') ? [(string) constant('CURTAINS')] : [];
+        $dirs[] = Paths::base('resources/html_curtains');
+        foreach ($dirs as $dir) {
+            $file = rtrim($dir, '/') . '/' . basename($name);
+            if (is_file($file)) {
+                return $file;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Runs a maintenance/construction curtain and captures its output.
+     *
+     * @param string $__file absolute path of the curtain
+     * @param string $message client-safe message
+     * @param int|null $retryAfter seconds for Retry-After
+     * @param Request $request
+     * @param object|null $conf
+     * @return string the HTML
+     * @throws \Throwable whatever the curtain throws (its buffer is discarded)
+     */
+    private static function runUnavailableCurtain(string $__file, string $message, ?int $retryAfter, Request $request, ?object $conf): string
+    {
+        $status = 503;
+        ob_start();
+        try {
+            require $__file;
+            return (string) ob_get_clean();
+        } catch (\Throwable $e) {
+            ob_end_clean();
+            throw $e;
+        }
     }
 
     /**

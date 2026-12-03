@@ -31,12 +31,51 @@ final class ExhaustSessionAdmin extends SessionAdmin implements ReleasableSessio
     private string $releasedFingerprint = '';
 
     /**
-     * @param array{sessionLifetime?: int} $conf
+     * The class is final, so the options of sessionadmin come in through $conf. A missing (or
+     * null) option keeps the sessionadmin default.
+     *
+     * @param array{sessionLifetime?: int|numeric-string|null, secure?: bool|null, sameSite?: string|null, trustedProxies?: list<string>|null} $conf
+     *        + sessionLifetime: idle seconds before the session expires
+     *        + secure: force the Secure flag of the cookie; null decides per request (HTTPS, or
+     *          X-Forwarded-Proto https from a trusted proxy)
+     *        + sameSite: 'Lax', 'Strict' or 'None' (None only with Secure); null uses
+     *          session.cookie_samesite, else Lax
+     *        + trustedProxies: IPs or CIDR ranges of the proxies (load balancers) whose
+     *          X-Forwarded-Proto is believed
+     * @throws \InvalidArgumentException when an option has the wrong type
      */
     public function __construct(array $conf = [])
     {
-        if (isset($conf['sessionLifetime'])) {
-            $this->sessionLifetime = $conf['sessionLifetime'];
+        $lifetime = $conf['sessionLifetime'] ?? null;
+        if ($lifetime !== null) {
+            if (!is_int($lifetime) && !(is_string($lifetime) && ctype_digit($lifetime))) {
+                throw new \InvalidArgumentException('sessionLifetime must be a number of seconds');
+            }
+            $this->sessionLifetime = (int) $lifetime;
+        }
+
+        $secure = $conf['secure'] ?? null;
+        if ($secure !== null) {
+            if (!is_bool($secure)) {
+                throw new \InvalidArgumentException('secure must be true, false or null');
+            }
+            $this->secure = $secure;
+        }
+
+        $sameSite = $conf['sameSite'] ?? null;
+        if ($sameSite !== null) {
+            if (!is_string($sameSite)) {
+                throw new \InvalidArgumentException('sameSite must be Lax, Strict or None');
+            }
+            $this->sameSite = $sameSite; // the value itself is checked by activateSession()
+        }
+
+        $proxies = $conf['trustedProxies'] ?? null;
+        if ($proxies !== null) {
+            if (!is_array($proxies) || !array_is_list($proxies) || array_filter($proxies, 'is_string') !== $proxies) {
+                throw new \InvalidArgumentException('trustedProxies must be a list of IPs or CIDR ranges');
+            }
+            $this->trustedProxies = $proxies;
         }
     }
 

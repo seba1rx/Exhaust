@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Exhaust\Health;
 
+use Exhaust\Logging\Log;
 use Exhaust\Routing\Router;
 use Exhaust\Support\Paths;
 
@@ -17,7 +18,10 @@ use Exhaust\Support\Paths;
  *   Health::check('queue', fn () => Queue::driver()->size('webhooks') < 10_000 ?: 'backlog too large');
  *
  * A check passes when it returns true (or null); a string or false fails it
- * (the string is the reason); an exception fails it with its message.
+ * (the string is the reason, shown in /ready); an exception fails it with the
+ * generic message "check failed" (/ready is public: the exception goes to the
+ * log). A check with nothing to check returns Health::skipped('reason'): it
+ * passes and /ready shows "skipped": true.
  *
  * The routes are added only when the app does not define the same paths, so
  * an app's own /health keeps working. Disable with config "health" => ["enabled" => false].
@@ -26,7 +30,7 @@ final class Health
 {
     /**
      * Registered checks: name => callable
-     * @var array<string, callable(): (bool|string|null)>
+     * @var array<string, callable(): (bool|string|null|SkippedCheck)>
      */
     private static array $checks = [];
 
@@ -40,12 +44,25 @@ final class Health
      * Registers (or replaces) a readiness check.
      *
      * @param string $name shown in the /ready output
-     * @param callable(): (bool|string|null) $check
+     * @param callable(): (bool|string|null|SkippedCheck) $check
      * @return void the check runs on every /ready call
      */
     public static function check(string $name, callable $check): void
     {
         self::$checks[$name] = $check;
+    }
+
+    /**
+     * The outcome of a check that has nothing to check (e.g. no database configured).
+     *
+     *   Health::check('search', fn () => $client === null ? Health::skipped('not configured') : $client->ping());
+     *
+     * @param string $reason shown as the check's message
+     * @return SkippedCheck return it from the check: it passes and /ready shows "skipped": true
+     */
+    public static function skipped(string $reason = ''): SkippedCheck
+    {
+        return new SkippedCheck($reason);
     }
 
     /**
@@ -62,7 +79,7 @@ final class Health
     /**
      * Runs every check.
      *
-     * @return array{ok: bool, checks: array<string, array{ok: bool, message?: string, ms: float}>}
+     * @return array{ok: bool, checks: array<string, array{ok: bool, skipped?: true, message?: string, ms: float}>}
      */
     public static function run(): array
     {
@@ -72,16 +89,26 @@ final class Health
         $results = [];
         foreach (self::$checks as $name => $check) {
             $start = microtime(true);
+            $skipped = false;
             try {
                 $outcome = $check();
-                $passed = $outcome === true || $outcome === null;
-                $message = is_string($outcome) ? $outcome : null;
+                $skipped = $outcome instanceof SkippedCheck;
+                $passed = $skipped || $outcome === true || $outcome === null;
+                $message = match (true) {
+                    $skipped => $outcome->reason,
+                    is_string($outcome) => $outcome,
+                    default => null,
+                };
             } catch (\Throwable $e) {
                 $passed = false;
-                $message = $e->getMessage();
+                $message = 'check failed';
+                Log::error('Readiness check failed', ['check' => $name, 'error' => $e->getMessage(), 'exception' => $e::class]);
             }
             $results[$name] = ['ok' => $passed, 'ms' => round((microtime(true) - $start) * 1000, 2)];
-            if ($message !== null && !$passed) {
+            if ($skipped) {
+                $results[$name]['skipped'] = true;
+            }
+            if ($message !== null && $message !== '' && (!$passed || $skipped)) {
                 $results[$name]['message'] = $message;
             }
             $ok = $ok && $passed;
@@ -132,23 +159,28 @@ final class Health
         self::$defaultsLoaded = true;
 
         if (class_exists(\Illuminate\Database\Capsule\Manager::class)) {
-            self::$checks += ['database' => static function (): bool|string {
+            self::$checks += ['database' => static function (): bool|SkippedCheck {
                 try {
                     $connection = \Illuminate\Database\Capsule\Manager::connection();
                 } catch (\Throwable) {
-                    return true; // Eloquent not configured: nothing to check
+                    return self::skipped('Eloquent is not configured');
                 }
                 $connection->select('SELECT 1');
                 return true;
             }];
         }
 
-        self::$checks += ['storage' => static function (): bool|string {
+        self::$checks += ['storage' => static function (): bool|string|SkippedCheck {
             $dir = Paths::storage();
             if (!is_dir($dir)) {
+                return self::skipped('no storage directory');
+            }
+            if (is_writable($dir)) {
                 return true;
             }
-            return is_writable($dir) ?: "storage directory '{$dir}' is not writable";
+            // the path goes to the log, not to the public answer
+            Log::error('Readiness check failed', ['check' => 'storage', 'error' => "storage directory '{$dir}' is not writable"]);
+            return 'storage directory is not writable';
         }];
     }
 }

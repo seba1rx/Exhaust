@@ -149,7 +149,8 @@ Routes without a mode follow `session.default_mode` (`'write'` by default); `/he
 - The lock is released after routing, **before the route middlewares** and the controller.
 - `$_SESSION` stays readable, but **what the middlewares and the controller write is discarded**. Write through `app()->sessionManager->write(fn () => $_SESSION['cart'] = $cart)`, which reopens the session, runs the callback and releases it again. Middlewares that write the session (rotating CSRF tokens, switching company) need `write()`, or the route must not be read-only. In debug, a discarded write is logged as a warning.
 - Reopening needs no output yet: after `echo` it throws `SessionReopenException` (buffer with `ob_start()`).
-- Each request sends exactly one session cookie, with `HttpOnly` (and `Secure` under HTTPS). This needs `seba1rx/sessionadmin` 3.0.2 or later.
+- Each request sends exactly one session cookie, with `HttpOnly`, `SameSite` (default `Lax`) and `Secure` under HTTPS. This needs `seba1rx/sessionadmin` 3.0.5 or later.
+- Behind a load balancer that terminates TLS, PHP sees plain HTTP. List the balancer in `request.trusted_proxies` and pass the options to the session manager (the reference `bootstrap.php` does): `new ExhaustSessionAdmin(['sessionLifetime' => 1800, 'secure' => null, 'sameSite' => null, 'trustedProxies' => ['10.0.0.0/8']])`. With `secure => null` the cookie gets `Secure` when the request is HTTPS or the last `X-Forwarded-Proto` from a trusted proxy is `https`; `true`/`false` force it. `sameSite` is `'Lax'`, `'Strict'` or `'None'` (`None` only with `Secure`); `null` uses `session.cookie_samesite`, else `Lax`. A wrong type throws `InvalidArgumentException`.
 - `createUserSession()` replaces the id before authenticating. If it can not (output already sent) it throws `SessionAdminException` (`SessionReopenException` on a released session) and the user is not logged in; a session that was already authenticated stays so. Catch both, call `terminate()` and answer with a dialog. Do not fire parallel requests while it runs: one that still carries the old id can overwrite the new cookie.
 - `createUserSession()` (login) and `terminate()` (logout) reopen the session by themselves, and the new session id reaches the browser in the response cookie. Keep `session.use_strict_mode=1` (the production recommendation): it makes PHP reject session ids it did not create. **When upgrading from `seba1rx/sessionadmin` 3.0.1 or earlier, empty the session store on deploy** (everyone logs in again): sessions already authenticated are not invalidated by the upgrade.
 - Parallel requests see a snapshot: a read-only request does not see what a concurrent write request saves after it started.
@@ -318,6 +319,8 @@ Commands::toast('error', ['title' => 'Something went wrong', 'duration' => 5000]
 
 **Allowed positions:** `top` `top-start` `top-end` `center` `center-start` `center-end` `bottom` `bottom-start` `bottom-end`
 
+`duration` is in milliseconds and must be a multiple of 1000 (default 3000; position default `top-end`). One toast per type per response. The toast stays on screen until its timer ends: `engeen.js` closes the loading dialog after running the commands, and the SweetAlert2 driver leaves a toast open (needs exhaust 1.3.3 or later; before, use the JSON command or call `Engeen.popToast` from the page).
+
 ---
 
 ### `log` — typed browser console output
@@ -432,7 +435,7 @@ The frontend counterpart of the framework. Exposes a global `Engeen` object with
 ### Setup
 
 ```html
-<!-- 1. dialog library -->
+<!-- 1. dialog library (the SweetAlert2 driver needs 11.15 or later: it uses `draggable`) -->
 <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
 
 <!-- 2. engeen core -->
@@ -537,7 +540,7 @@ app()->request->getUriParam('page')   // query string: ?page=2
 app()->request->hasUpload()
 ```
 
-Payload values are automatically cast to their detected type: `"42"` → `42`, `"1.5"` → `1.5`, `"TRUE"`/`"FALSE"` → booleans, `"007"` and huge numbers stay strings, nested arrays are walked. JSON `null` stays `null` and booleans stay booleans.
+Payload values are automatically cast to their detected type: `"42"` → `42`, `"1.5"` → `1.5`, `"TRUE"`/`"FALSE"` → booleans, `"007"` and huge numbers stay strings, nested arrays are walked. JSON `null` stays `null` and booleans stay booleans. `CastingTool::castToDetectedType($value)` applies the same rules to any value.
 
 Apps that relied on the 1.0 behaviour (`null` → `""`) can turn on `"request" => ["legacy_null_as_empty_string" => true]` while they migrate. It applies at any depth, logs a deprecation once per request in debug, and will be removed in 2.0:
 
@@ -920,6 +923,12 @@ Legacy `->middlewares([...])` (short names run by the app's base Controller) kee
 
 `GET /health` (liveness) and `GET /ready` (registered checks, 503 when one fails) are added unless the app defines those paths. Register checks with `Health::check('queue', fn () => Queue::driver()->size('webhooks') < 10000 ?: 'backlog')`. Configure under `"health"` in the config.
 
+A check passes with `true` or `null`; a string (shown as `message`) or `false` fails it. An exception fails it with the message `check failed`: `/ready` is public, so the exception (host, SQL, paths) goes to the log as `Readiness check failed` with `check` and `error`. A check with nothing to check returns `Health::skipped('reason')`: it passes and shows `"skipped": true`. The default checks: `database` (skipped when Eloquent is not configured) and `storage` (skipped without a storage directory).
+
+```json
+{"status": "ok", "checks": {"database": {"ok": true, "ms": 0.01, "skipped": true, "message": "Eloquent is not configured"}, "storage": {"ok": true, "ms": 0.02}}}
+```
+
 ---
 
 ## HTTP errors and status codes
@@ -961,7 +970,7 @@ Other exceptions are a 500 with a generic message. The real message is shown wit
 | Middleware 401/403/429 | same, with `WWW-Authenticate`/`Retry-After` | yes | yes | dialog | curtain |
 | `HttpException` from a controller | its status | message | message | dialog | curtain |
 | Unexpected `Throwable` / invalid commands | 500 | generic (message with debug) | same | generic (show_detail or debug) | 500 curtain |
-| Maintenance / construction | 503 + `Retry-After` | yes | yes | dialog | the maintenance template |
+| Maintenance / construction | 503 + `Retry-After` | yes | yes | dialog | the maintenance curtain |
 | `HEAD` | same as GET | no body | | | |
 | Error before `run()` without app | 500 | minimal | | minimal | `<h1>` |
 | Expired session (`terminate_session`) | 200 (unchanged) | | | `{}` (unchanged) | |
@@ -993,7 +1002,9 @@ ErrorResponder::respond($e, $request);                             // build the 
 ErrorResponder::reset();                                           // tests
 ```
 
-`App::enMantencion(?int $retryAfter)` and `enConstruccion()` answer 503 with `Retry-After` (default `maintenance.retry_after`): browsers get the curtain template, other clients the 503 in their format. `maintenanceResponse()` / `constructionResponse()` build it without sending.
+`App::enMantencion(?int $retryAfter)` and `enConstruccion()` answer 503 with `Retry-After` (default `maintenance.retry_after`): browsers get the curtain, other clients the 503 in their format. `maintenanceResponse()` / `constructionResponse()` build it without sending.
+
+The curtains are `maintainance.html` and `construction.html` in `CURTAINS` (when the app defines the constant), then in `resources/html_curtains/`. Like the error curtains they are PHP files run directly, never through the template engine (so Twig apps work): `$status` (503), `$message` (`Under maintenance` / `Under construction`), `$retryAfter` (int or null), `$request` and `$conf` are in scope. Without a curtain the page is `<h1>503 Service Unavailable</h1>`.
 
 **jQuery clients.** With real statuses, `$.ajax` runs `.fail()` instead of `.done()` for 4xx/5xx. Use `.always()`, or `.fail(xhr => run(xhr.responseJSON))`, or keep 200 by returning `Response::json(Commands::all(), 200)` from the NotFound controller. `engeen.js` is not affected.
 

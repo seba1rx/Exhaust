@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.3.3 (2026-12-03)
+
+Maintenance pages with Twig, safe minification, no database connection on every request, and the session cookie behind a TLS proxy. Requires `seba1rx/sessionadmin` ^3.0.5.
+
+### Security
+
+- **`json_encode(app())`, `var_dump(app())` and `print_r(app())` printed the configuration**, with the database and mail passwords. `App` now implements `JsonSerializable` (only `appid`) and `__debugInfo()` (`conf` and `dbLink` show `[hidden]`). Read the configuration with `conf()`.
+- **`/ready` answered the text of a failing check's exception**, which for a database error includes host, port, database name and SQL, on a public endpoint. It now answers `"message": "check failed"` and logs the exception (`Readiness check failed`, with `check` and `error`) through `Log`. The storage check no longer shows the directory path. Strings returned by a check are still shown as they are.
+- **Session cookie behind a proxy that terminates TLS** (with sessionadmin 3.0.5): `ExhaustSessionAdmin` takes `secure`, `sameSite` and `trustedProxies` in its `$conf`. The reference `bootstrap.php` passes `session.secure`, `session.sameSite` and `request.trusted_proxies` (the same proxies `ClientIp` believes), so the cookie gets `Secure` when the load balancer sends `X-Forwarded-Proto: https`. The cookie always carries `SameSite` (default `Lax`).
+
+### Changed — check when upgrading
+
+- **`MinifyTool` rewritten.** `js()` read `//` as a comment anywhere, so `'https://…'` in a string cut the script, and it joined lines, which broke code without semicolons. JavaScript is now read token by token: strings, template literals and regular expressions are never changed, comments are removed, spaces collapse and **line breaks are kept**. `html()` keeps the white space of `<pre>` and `<textarea>` (it collapsed it), no longer loses the code after a `//` comment in a `<script>`, leaves scripts that are not JavaScript (`type="application/json"`, `module`, templates) in place, and puts the joined inline script before `</body>` (it went after `</html>`). Output of `Commands::script()` and of minified pages now has line breaks.
+- **`CastingTool::castToDetectedType()` follows the request payload rules** (`Request` now uses it): `'42'` → `42` (was `42.0`), `'007'`, `'1e3'` and ids longer than 18 digits stay strings (were `7.0`, `1000.0`, `1.0E+20`), `null` stays `null` (was `''`), and arrays are cast recursively (were `'Array'`).
+- **`ExhaustSessionAdmin` checks the types of its options** and throws `InvalidArgumentException` for a wrong one (`sessionLifetime` that is not a number of seconds, `secure` that is not a bool, ...). A numeric string lifetime (from an environment variable) is accepted.
+- **Maintenance and construction curtains are PHP files run without the template engine**, like the error curtains: `$status` (503), `$message`, `$retryAfter`, `$request` and `$conf` are in scope. Looked up in `CURTAINS` when the app defines it, then `resources/html_curtains/`; without one the page is `<h1>503 Service Unavailable</h1>`. Plain HTML curtains work unchanged.
+- **`clog()` writes non-strings as JSON** (`false` and `null` are visible; `null` was a deprecation notice). Its docblock says where it writes: PHP's error log, not the browser console.
+
+### Fixed
+
+- **`maintenanceResponse()`, `constructionResponse()`, `enMantencion()` and `enConstruccion()` answered 500 with Twig**: the curtain was rendered through the template engine with an absolute path, which Twig refuses.
+- **`App::init()` connected to the database on every request**, even when no route used it: without a database every request logged `PDO E ... Connection refused`, and an unreachable host made every request wait for the connection timeout. `$dbLink` is now a lazy proxy (new `App::databaseLink()`) that connects on first use.
+- **`/ready` reported `database: ok` without a database.** A check can now return `Health::skipped('reason')`: it passes, and `/ready` shows `"skipped": true` and the reason. The default database check is skipped when Eloquent is not configured, and the storage check when there is no storage directory.
+- **`migrate` (and the other migration commands) without a database configured** failed with `Call to a member function getConnection() on null`. `MigrationRunner` now throws a `LogicException` that says a database connection is needed.
+- **`Commands::toast()` did not exist**, although the README documented it (`Error: Call to undefined method`). Added: `Commands::toast('success', ['title' => 'Saved', 'duration' => 3000, 'position' => 'top-end'])`.
+- **A toast shown while handling a response disappeared at once with the SweetAlert2 driver**: `engeen.js` closes the loading dialog after running the commands, and SweetAlert2 shows one popup at a time, so the toast was the popup it closed. The driver's `close()` now leaves a toast alone. This covers `Commands::toast()` and `Engeen.popToast` called from a `script` command.
+- **The reference `bootstrap.php` printed two lines on every CLI run**, which polluted the output of commands that is parsed. They are printed only with `-v`/`--verbose` or `EXHAUST_VERBOSE=1`.
+- Template paths with a leading slash produced `…//resources/engeen_templates` in the loaders (and in error messages): the leading slash of `pathToTemplates`, `pathToFrameworkTemplates`, `pathToCompilation` and `pathToCache` is removed for every engine (it was only for two of them with Twig).
+- The default loading text of `engeen.js` and both drivers is English (`Processing request`). The SweetAlert2 driver documents that it needs SweetAlert2 11.15 or later (it uses `draggable`).
+
 ## 1.3.2 (2026-12-03)
 
 Fixes the tools that never worked (`DomTool`, `ZipTool`, `TextFileTool`, `MailerWrapper`).

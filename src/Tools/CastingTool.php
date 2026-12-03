@@ -69,30 +69,46 @@ class CastingTool
     }
 
     /**
-     * Casts the value to the identified type (int, double, bool, string)
+     * Casts the value to the identified type (int, float, bool, string, null).
+     *
+     * The rules of the request payload (Request uses this method):
+     * + '42', '-5', '0' → int (up to 18 digits; longer ids stay strings, no precision is lost)
+     * + '3.14', '-1.5' → float
+     * + 'TRUE' / 'false' (any case) → bool
+     * + numeric strings with leading zeros ('007'), exponents ('1e3') and anything else stay strings
+     * + null, bool, int, float and objects are returned as they are
+     * + arrays are walked recursively, so nested structures keep their shape
      *
      * @param mixed $value
+     * @return mixed the cast scalar, the recursively cast array, or the original object/null
      */
     public static function castToDetectedType(mixed $value): mixed
     {
-        $str_bools = ["TRUE", "FALSE"];
-
-        if (is_numeric($value)) {
-            if(is_int($value)){
-                // int
-                return (int)$value;
-            }
-            // float / double
-            return (double)$value;
-        }else{
-            $value = (string)$value;
-            if(in_array(strtoupper($value), $str_bools)){
-                // bool
-                return filter_var($value, FILTER_VALIDATE_BOOLEAN);
-            }else{
-                // string
-                return $value;
-            }
+        if (is_array($value)) {
+            return array_map(static fn (mixed $item): mixed => self::castToDetectedType($item), $value);
         }
+
+        if (is_object($value) || is_null($value) || is_bool($value) || is_int($value) || is_float($value)) {
+            return $value;
+        }
+
+        $value = (string) $value;
+
+        if (preg_match('/^-?(0|[1-9]\d{0,17})$/', $value)) {
+            return (int) $value;
+        }
+        if (preg_match('/^-?(0|[1-9]\d*)\.\d+$/', $value)) {
+            return (float) $value;
+        }
+
+        $upper = strtoupper($value);
+        if ($upper === 'TRUE') {
+            return true;
+        }
+        if ($upper === 'FALSE') {
+            return false;
+        }
+
+        return $value;
     }
 }

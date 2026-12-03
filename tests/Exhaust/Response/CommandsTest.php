@@ -91,6 +91,25 @@ final class CommandsTest extends TestCase
 
     // --- script ---
 
+    public function test_toast_stores_typed_toast_that_validates(): void
+    {
+        Commands::toast('success', ['title' => 'Saved', 'duration' => 3000, 'position' => 'top-end']);
+        Commands::toast('error', ['title' => 'Failed']);
+
+        $cmds = Commands::all();
+        $this->assertSame(['title' => 'Saved', 'duration' => 3000, 'position' => 'top-end'], $cmds['toast']['success']);
+        $this->assertSame(['title' => 'Failed'], $cmds['toast']['error']);
+        $this->assertSame($cmds, Commands::validateCommands($cmds));
+    }
+
+    public function test_toast_with_an_unknown_type_fails_validation(): void
+    {
+        Commands::toast('loud', ['title' => 'x']);
+
+        $this->expectException(\Exception::class);
+        Commands::validateCommands(Commands::all());
+    }
+
     public function test_script_stores_minified_js(): void
     {
         Commands::script('var x = 1;');

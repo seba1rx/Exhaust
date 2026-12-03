@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Exhaust\DB\Migrations;
 
+use Exhaust\Exceptions\LogicException;
 use Exhaust\Support\Paths;
 use Illuminate\Database\Capsule\Manager as Capsule;
 use Illuminate\Database\Connection;
@@ -37,13 +38,20 @@ class MigrationRunner
      * @param string $path directory with migration files
      * @param Connection|null $connection defaults to the Capsule default connection
      * @param string $table migrations bookkeeping table
+     * @throws LogicException when no connection is given and Eloquent is not configured
      */
     public function __construct(
         private readonly string $path,
         ?Connection $connection = null,
         string $table = 'migrations',
     ) {
-        $connection ??= Capsule::connection();
+        if ($connection === null) {
+            // Capsule never made global (no setAsGlobal()): the app has no database configured
+            if ((new \ReflectionProperty(Capsule::class, 'instance'))->getValue() === null) {
+                throw new LogicException('No database connection: configure the database (DB_* in .env) and boot Eloquent (config/eloquent.php) before running migrations');
+            }
+            $connection = Capsule::connection();
+        }
         Migration::useConnection($connection);
         $resolver = new ConnectionResolver(['default' => $connection]);
         $resolver->setDefaultConnection('default');

@@ -333,22 +333,46 @@ final class AppRunTest extends TestCase
         $this->assertSame('Under construction', $commands->getJson()['dialog']['error']['text']);
     }
 
-    public function test_maintenance_renders_curtain_for_browsers(): void
+    public function test_maintenance_runs_the_php_curtain_for_browsers_without_the_template_engine(): void
     {
-        if (!defined('CURTAINS')) {
-            define('CURTAINS', '/curtains');
-        }
-        $this->app->templateExhaust = new FakeTemplate();
-        $this->app->conf->template_engine = (object) ['configuration' => (object) ['shouldMinifyOutput' => false]];
+        $root = sys_get_temp_dir() . '/exhaust-unavailable-' . bin2hex(random_bytes(4));
+        mkdir($root . '/resources/html_curtains', 0775, true);
+        file_put_contents($root . '/resources/html_curtains/maintainance.html', 'maintenance <?= $status ?> <?= $retryAfter ?> <?= $message ?>');
+        file_put_contents($root . '/resources/html_curtains/construction.html', 'construction <?= $status ?>');
+        Paths::setBase($root);
+        // the template engine never sees the curtain: Twig refused its absolute path (500)
+        $this->app->templateExhaust = null;
         $this->app->request = Request::create('GET', '/x', ['Accept' => 'text/html']);
 
-        $response = $this->app->maintenanceResponse(60);
-        $this->assertSame([503, '60', '<p>rendered maintainance.html</p>'], [$response->getStatus(), $response->getHeader('Retry-After'), $response->getBody()]);
+        try {
+            $response = $this->app->maintenanceResponse(60);
+            $this->assertSame([503, '60', 'maintenance 503 60 Under maintenance'], [$response->getStatus(), $response->getHeader('Retry-After'), $response->getBody()]);
+            $this->assertSame('text/html; charset=utf-8', $response->getHeader('Content-Type'));
 
-        ob_start();
-        $this->app->enConstruccion();
-        $this->assertSame('<p>rendered construction.html</p>', ob_get_clean());
-        $this->assertSame(503, http_response_code());
+            ob_start();
+            $this->app->enConstruccion();
+            $this->assertSame('construction 503', ob_get_clean());
+            $this->assertSame(503, http_response_code());
+        } finally {
+            exec('rm -rf ' . escapeshellarg($root));
+        }
+    }
+
+    public function test_maintenance_without_a_curtain_answers_a_minimal_page(): void
+    {
+        $root = sys_get_temp_dir() . '/exhaust-unavailable-' . bin2hex(random_bytes(4));
+        mkdir($root, 0775, true);
+        Paths::setBase($root);
+        $this->app->templateExhaust = null;
+        $this->app->request = Request::create('GET', '/x', ['Accept' => 'text/html']);
+
+        try {
+            $response = $this->app->maintenanceResponse();
+        } finally {
+            exec('rm -rf ' . escapeshellarg($root));
+        }
+
+        $this->assertSame([503, '<h1>503 Service Unavailable</h1>'], [$response->getStatus(), $response->getBody()]);
     }
 
     public function test_empty_commands_are_an_empty_object_like_1_1(): void

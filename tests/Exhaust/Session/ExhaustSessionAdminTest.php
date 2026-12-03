@@ -148,4 +148,52 @@ final class ExhaustSessionAdminTest extends TestCase
 
         $this->assertSame(['still_active' => true, 'released' => true, 'reopened' => true], $out);
     }
+
+    /**
+     * ExhaustSessionAdmin is final: the cookie options of sessionadmin 3.0.5 come in through $conf.
+     */
+    public function test_constructor_takes_the_cookie_options(): void
+    {
+        $s = new ExhaustSessionAdmin([
+            'sessionLifetime' => '600', // from an environment variable
+            'secure' => true,
+            'sameSite' => 'Strict',
+            'trustedProxies' => ['10.0.0.0/8', '::1'],
+        ]);
+        $read = static fn (string $p): mixed => (new \ReflectionProperty($s, $p))->getValue($s);
+
+        $this->assertSame(600, $read('sessionLifetime'));
+        $this->assertTrue($read('secure'));
+        $this->assertSame('Strict', $read('sameSite'));
+        $this->assertSame(['10.0.0.0/8', '::1'], $read('trustedProxies'));
+    }
+
+    public function test_without_cookie_options_sessionadmin_decides(): void
+    {
+        $s = new ExhaustSessionAdmin();
+        $read = static fn (string $p): mixed => (new \ReflectionProperty($s, $p))->getValue($s);
+
+        $this->assertNull($read('secure'), 'null: Secure follows the request (HTTPS or a trusted proxy)');
+        $this->assertNull($read('sameSite'), 'null: session.cookie_samesite, else Lax');
+        $this->assertSame([], $read('trustedProxies'));
+    }
+
+    /**
+     * @return iterable<string, array{0: array<string, mixed>}>
+     */
+    public static function invalidOptions(): iterable
+    {
+        yield 'secure not bool' => [['secure' => 'yes']];
+        yield 'sameSite not string' => [['sameSite' => true]];
+        yield 'trustedProxies not a list of strings' => [['trustedProxies' => '10.0.0.1']];
+        yield 'trustedProxies with a non string' => [['trustedProxies' => [10]]];
+        yield 'sessionLifetime not a number' => [['sessionLifetime' => 'one hour']];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('invalidOptions')]
+    public function test_invalid_options_are_refused(array $conf): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        new ExhaustSessionAdmin($conf);
+    }
 }

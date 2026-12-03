@@ -139,6 +139,6 @@ const EngeenNotiflixDriver = {
      */
     loading: (title) => {
         EngeenNotiflixDriver._requireNotiflix();
-        Notiflix.Loading.standard(title ?? 'Procesando solicitud...');
+        Notiflix.Loading.standard(title ?? 'Processing request...');
     },
 };

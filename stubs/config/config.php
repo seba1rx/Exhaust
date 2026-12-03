@@ -70,6 +70,14 @@ return [
     "session" => [
         'sessionLifetime' => 1800,
         /**
+         * Session cookie. null lets sessionadmin decide:
+         * + secure: Secure flag when the request is HTTPS, or X-Forwarded-Proto https
+         *   from one of request.trusted_proxies (a load balancer that terminates TLS)
+         * + sameSite: session.cookie_samesite, else 'Lax' ('None' is sent only with Secure)
+         */
+        'secure' => null,
+        'sameSite' => null,
+        /**
          * Session mode of routes that do not set one ('write' or 'readonly').
          * readonly releases the session lock before the controller, so
          * parallel requests of one user do not wait for each other, but what

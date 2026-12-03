@@ -5,7 +5,7 @@
  * Engeen.setDialogDriver() before using dialog or toast functionality.
  *
  * Available drivers (include one after this script):
- *   + drivers/engeen-swal2-driver.js     (SweetAlert2 v11+)
+ *   + drivers/engeen-swal2-driver.js     (SweetAlert2 11.15+)
  *   + drivers/engeen-notiflix-driver.js  (Notiflix v3+)
  *
  * Requests are sent using the native fetch() API with the header
@@ -134,7 +134,7 @@ const Engeen = {
 
             if (typeof arg.showLoading !== 'undefined') {
                 const title = (arg.showLoading === '' || arg.showLoading === null || arg.showLoading === true)
-                    ? 'Procesando solicitud'
+                    ? 'Processing request'
                     : arg.showLoading;
                 Engeen._dialogDriver?.loading(title);
             }

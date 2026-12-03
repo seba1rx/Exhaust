@@ -2,6 +2,18 @@
 
 Checklists for apps that consume `seba1rx/exhaust`. Details of each change are in [CHANGELOG.md](CHANGELOG.md).
 
+## 1.3.2 → 1.3.3
+
+- [ ] `composer update seba1rx/exhaust seba1rx/sessionadmin` (sessionadmin ^3.0.5 is required).
+- [ ] Behind a load balancer that terminates TLS: list it in `request.trusted_proxies` and pass the session options in your `bootstrap.php`, as the reference one does: `new ExhaustSessionAdmin(['sessionLifetime' => ..., 'secure' => $app->conf->session->secure ?? null, 'sameSite' => $app->conf->session->sameSite ?? null, 'trustedProxies' => ...])`. Add `'secure' => null, 'sameSite' => null` to the `session` section of `config/config.php`. Apps that need the cookie cross-site set `'sameSite' => 'None'` (sent only with `Secure`).
+- [ ] Code that read `app()->conf` through `json_encode(app())` or a dump: use `conf()`.
+- [ ] Monitoring that parses the `message` of a failing `/ready` check: an exception now reads `check failed`; the detail is in the log (`Readiness check failed`). A skipped check has `"skipped": true` and `"ok": true`.
+- [ ] Code that relied on `CastingTool::castToDetectedType()` returning floats for integer strings, or `''` for `null`.
+- [ ] Code that compares the output of `MinifyTool`, `Commands::script()` or a minified page byte for byte: line breaks are kept now.
+- [ ] Maintenance/construction curtains written as templates (Twig syntax) must become plain HTML or PHP files (`$status`, `$message`, `$retryAfter` are in scope). With Twig they never rendered. A curtain that starts with `<?xml` fails with `short_open_tag=On`: print that line with `<?= '<?xml ...?>' ?>`.
+- [ ] Remove workarounds for the toast that disappeared (for example `setTimeout(() => Engeen.popToast...)` in a `script` command); use `Commands::toast()`. Republish the assets (`engeen.js` and drivers) into `public/`.
+- [ ] Check that `sessionLifetime` and the other `ExhaustSessionAdmin` options have the right type: a wrong one throws now.
+
 ## 1.3.1 → 1.3.2
 
 - [ ] `ZipTool::fileToZip()`: zips are now written to `storage/temp/`, not to `public/temp/`. Code that served the zip by its public URL must send it from a controller instead (e.g. a `->raw()` route). Delete the old `public/temp/` zips.

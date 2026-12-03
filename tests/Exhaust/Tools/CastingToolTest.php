@@ -139,4 +139,23 @@ final class CastingToolTest extends TestCase
         $this->assertIsString($result);
         $this->assertEquals('hello', $result);
     }
+
+    /**
+     * Same rules as the request payload: '42' was 42.0, '007' was 7.0 and a 20-digit id
+     * was 1.0E+20 (precision lost).
+     */
+    public function test_castToDetectedType_follows_the_request_rules(): void
+    {
+        $this->assertSame(42, CastingTool::castToDetectedType('42'));
+        $this->assertSame(-5, CastingTool::castToDetectedType('-5'));
+        $this->assertSame(0, CastingTool::castToDetectedType('0'));
+        $this->assertSame(-1.5, CastingTool::castToDetectedType('-1.5'));
+        // leading zeros, exponents and too many digits stay strings: no data is lost
+        $this->assertSame('007', CastingTool::castToDetectedType('007'));
+        $this->assertSame('1e3', CastingTool::castToDetectedType('1e3'));
+        $this->assertSame('99999999999999999999', CastingTool::castToDetectedType('99999999999999999999'));
+        $this->assertSame(3.5, CastingTool::castToDetectedType(3.5));
+        $this->assertNull(CastingTool::castToDetectedType(null));
+        $this->assertSame(['a' => 1, 'b' => [true, 'x']], CastingTool::castToDetectedType(['a' => '1', 'b' => ['TRUE', 'x']]));
+    }
 }

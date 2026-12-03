@@ -211,6 +211,24 @@ class Commands
     }
 
     /**
+     * Adds a toast for the client: engeen.js shows it through the dialog driver.
+     *
+     * A toast queued this way stays on screen: engeen.js does not close the
+     * dialog layer at the end of a response that showed a toast.
+     *
+     * @param string $type - [info, warning, error, success, question, any]
+     * @param array{title: string, duration?: int, position?: string} $options duration in
+     *        milliseconds (multiple of 1000, default 3000); position as in SweetAlert2
+     *        (default 'top-end')
+     * @return void the toast is stored in the "toast" command (one per type)
+     */
+    public static function toast(string $type, array $options): void
+    {
+        if(!isset(self::$commands["toast"])) self::$commands["toast"] = [];
+        self::$commands["toast"][$type] = $options;
+    }
+
+    /**
      * Adds JavaScript for the client to run (engeen.js evals the "script" command).
      *
      * Successive calls accumulate in call order, joined with ";\n", so a

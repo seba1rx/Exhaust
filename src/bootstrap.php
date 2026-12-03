@@ -56,8 +56,13 @@ if($isCLI){
      * if the client is making a request from CLI then
      * skip the session and template management
      */
-    echo Exhaust\Logging\CliLog::info("Bootstrapping the app from CLI, ignoring template engine");
-    echo Exhaust\Logging\CliLog::info("Bootstrapping the app from CLI, ignoring PHP Session management");
+    // only when asked (-v / --verbose or EXHAUST_VERBOSE=1): commands whose output is parsed need it clean
+    $cliVerbose = (bool) getenv('EXHAUST_VERBOSE')
+        || array_intersect(['-v', '-vv', '-vvv', '--verbose'], $_SERVER['argv'] ?? []) !== [];
+    if ($cliVerbose) {
+        echo Exhaust\Logging\CliLog::info("Bootstrapping the app from CLI, ignoring template engine");
+        echo Exhaust\Logging\CliLog::info("Bootstrapping the app from CLI, ignoring PHP Session management");
+    }
 }else{
     $app->init();
     /** if client is making an XHR/HTTP request */
@@ -66,7 +71,13 @@ if($isCLI){
      * ################################
      * Start/restart the PHP session
      */
-    $engineSessionAdmin = new Exhaust\Session\ExhaustSessionAdmin(["sessionLifetime" => $app->conf->session->sessionLifetime]);
+    $engineSessionAdmin = new Exhaust\Session\ExhaustSessionAdmin([
+        "sessionLifetime" => $app->conf->session->sessionLifetime,
+        "secure" => $app->conf->session->secure ?? null,
+        "sameSite" => $app->conf->session->sameSite ?? null,
+        // the same proxies whose X-Forwarded-For is believed (ClientIp)
+        "trustedProxies" => array_values(array_filter((array) config('request.trusted_proxies', []), 'is_string')),
+    ]);
     $engineSessionAdmin->activateSession();
     $app->sessionManager = $engineSessionAdmin;
 

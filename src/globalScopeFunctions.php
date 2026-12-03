@@ -1,18 +1,18 @@
 <?php
 
 /**
- * Wrapper for error_log function
+ * Writes a value to PHP's error log (the server log, error_log ini setting), not to the
+ * browser console. For the browser console use Commands::console_log() or Commands::log().
  *
- * @param mixed $arg - [numeric, string, array, object]
+ * Strings are written as they are; anything else (arrays, objects, numbers, booleans, null)
+ * as JSON, so false and null are visible.
+ *
+ * @param mixed $arg
  * @return void
  */
 function clog(mixed $arg): void
 {
-    if(is_array($arg) || is_object($arg)){
-        error_log(json_encode($arg));
-    }else{
-        error_log($arg);
-    }
+    error_log(is_string($arg) ? $arg : (string) json_encode($arg, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR));
 }
 
 if (!function_exists('config')) {

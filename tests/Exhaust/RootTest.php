@@ -119,16 +119,19 @@ final class RootTest extends TestCase
     }
 
     #[\PHPUnit\Framework\Attributes\RunInSeparateProcess]
-    public function test_loadconfiguration_trims_leading_slash_in_twig_paths(): void
+    public function test_loadconfiguration_trims_leading_slash_in_template_paths(): void
     {
         $conf = [
             'debug' => ['frontend' => false, 'backend' => false, 'database' => false],
             'constants' => [],
             'template_engine' => [
-                'use' => 'twig',
+                // any engine: config/templating/*.php all build "{$base_path}/{$path}"
+                'use' => 'plates',
                 'configuration' => [
                     'pathToTemplates' => '/templates/views',
+                    'pathToFrameworkTemplates' => '/resources/engeen_templates/',
                     'pathToCompilation' => '/cache/twig',
+                    'pathToCache' => '/storage/templates_cache/',
                     'shouldMinifyOutput' => false,
                 ],
             ],
@@ -137,8 +140,11 @@ final class RootTest extends TestCase
         $app = \Exhaust\App::getInstance();
         $app->loadconfiguration($conf);
 
-        $this->assertStringStartsNotWith('/', $app->conf->template_engine->configuration->pathToTemplates);
-        $this->assertStringStartsNotWith('/', $app->conf->template_engine->configuration->pathToCompilation);
+        $paths = $app->conf->template_engine->configuration;
+        $this->assertSame('templates/views', $paths->pathToTemplates);
+        $this->assertSame('resources/engeen_templates/', $paths->pathToFrameworkTemplates);
+        $this->assertSame('cache/twig', $paths->pathToCompilation);
+        $this->assertSame('storage/templates_cache/', $paths->pathToCache);
     }
 
     #[\PHPUnit\Framework\Attributes\RunInSeparateProcess]

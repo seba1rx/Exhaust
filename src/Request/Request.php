@@ -8,6 +8,7 @@ use Exhaust\Contracts\RequestBlueprint;
 use Exhaust\Config\Config;
 use Exhaust\Exceptions\HttpException;
 use Exhaust\Logging\Log;
+use Exhaust\Tools\CastingTool;
 use League\Uri\Uri;
 use League\Uri\Components\URLSearchParams;
 use Psr\Http\Message\ServerRequestFactoryInterface;
@@ -371,28 +372,7 @@ class Request implements RequestBlueprint
             return '';
         }
 
-        if (is_object($value) || is_null($value) || is_bool($value) || is_int($value) || is_float($value)) {
-            return $value;
-        }
-
-        $value = (string) $value;
-
-        if (preg_match('/^-?(0|[1-9]\d{0,17})$/', $value)) {
-            return (int) $value;
-        }
-        if (preg_match('/^-?(0|[1-9]\d*)\.\d+$/', $value)) {
-            return (float) $value;
-        }
-
-        $upper = strtoupper($value);
-        if ($upper === 'TRUE') {
-            return true;
-        }
-        if ($upper === 'FALSE') {
-            return false;
-        }
-
-        return $value;
+        return CastingTool::castToDetectedType($value);
     }
 
     /**

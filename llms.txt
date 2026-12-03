@@ -2,7 +2,7 @@
 
 > Core of the Engeen PHP framework (Composer package `seba1rx/exhaust`). Two ways to answer a request: the SPA **commands pattern** (controllers queue commands such as html, dialog, script or log that `engeen.js` runs in the browser) and **api/raw routes** that return a `Response` object (webhooks, server-to-server clients). It also ships queues, a console, migrations, a scheduler, an HTTP client with OAuth2, multitenancy, encryption, JSON logging and testing helpers.
 
-PHP >= 8.4 · Namespace `Exhaust\` · PSR-4 from `src/` · Version 1.3.2 · This is a library: the consuming app has `bootstrap.php`, `config/`, `public/index.php`, `bin/engeen` and `App\` code.
+PHP >= 8.4 · Namespace `Exhaust\` · PSR-4 from `src/` · Version 1.3.3 · This is a library: the consuming app has `bootstrap.php`, `config/`, `public/index.php`, `bin/engeen` and `App\` code.
 
 Docs in the repo: `README.md` (usage), `CHANGELOG.md` (what changed in each version), `UPGRADE.md` (upgrade checklists), `stubs/` (files the app copies).
 
@@ -31,11 +31,11 @@ Controllers receive the path params in declaration order, then the payload array
 ## Core API
 
 **`app()`**: the singleton `Exhaust\App`. It is defined by the consuming app's bootstrap, not by this package.
-- `app()->conf`: config as a `stdClass`.
-- `app()->request`, `app()->payload`, `app()->router`, `app()->sessionManager`, `app()->dbLink`.
+- `app()->conf`: config as a `stdClass`. `json_encode(app())` gives only `appid`, and `var_dump`/`print_r` hide `conf` and `dbLink` (they hold passwords).
+- `app()->request`, `app()->payload`, `app()->router`, `app()->sessionManager`, `app()->dbLink` (a lazy `DatabaseHandler`: it connects on first use, see `App::databaseLink()`).
 - `app()->render($tpl, $ctx)` renders a template.
 - `app()->handle(): Response` runs the request and returns the response without sending it (useful in tests).
-- `maintenanceResponse()` / `constructionResponse()` return a 503 with `Retry-After`.
+- `maintenanceResponse()` / `constructionResponse()` return a 503 with `Retry-After`. Browsers get `maintainance.html` / `construction.html` from `CURTAINS` or `resources/html_curtains/`, run as PHP (never through the template engine) with `$status`, `$message`, `$retryAfter`, `$request`, `$conf`.
 - `app()->onResponse(fn (Response $r, Request $q) => ...)` sees every response before it is sent, error answers included; returning a `Response` replaces it.
 
 **`config('a.b', $default)`**: dot notation over `app()->conf`. **`env('KEY')`**: comes from illuminate/support and works because `vlucas/phpdotenv` is a dependency. Do not define your own `env()`.
@@ -57,7 +57,8 @@ $r->get('/reports', [Reports::class, 'index'])->readOnlySession();              
 - **`route:cache`:** refuses closures and middleware instances in a route's pipeline. The cache is invalidated by the mtime and size of `routes.php` and the files it includes. Side effects in `routes.php`, such as `Pipeline::alias()`, do not run when the cache is used, so they belong in the bootstrap.
 
 **Commands (SPA, static class):**
-- `Commands::html($id, $html)` (`''` empties the element, as does `clear($id)`), `log($type, $text)`, `dialog($type, $options)`, `assignValue()`, `echo()`, `apiResponse()`.
+- `Commands::html($id, $html)` (`''` empties the element, as does `clear($id)`), `log($type, $text)`, `dialog($type, $options)`, `toast($type, ['title' => ..., 'duration' => 3000, 'position' => 'top-end'])` (stays on screen), `assignValue()`, `echo()`, `apiResponse()`.
+- Scripts, dialog html and callbacks go through `MinifyTool`: comments are removed and spaces collapse, but strings, template literals, regexes and line breaks are kept.
 - `script($js, replace: false)` **accumulates**: several calls run in order.
 - `includeScript($url|[$urls])` and `includeCss(...)`: `engeen.js` loads these files in order, once per page, before running the other commands of the same response.
 - `Commands::all()` / `getCommands()`.
@@ -144,6 +145,7 @@ The app's NotFound controller is configurable with `Router::setNotFoundControlle
 - `reopen()` throws `SessionReopenException` if output was already sent.
 - `write(fn () => ...)` reopens the session, runs the callback and releases it again.
 - `isReleased()` and `modifiedWhileReleased()`.
+- `new ExhaustSessionAdmin(['sessionLifetime' => 1800, 'secure' => null, 'sameSite' => null, 'trustedProxies' => [...]])`: `secure` null = HTTPS or `X-Forwarded-Proto: https` from a trusted proxy (use `request.trusted_proxies`); `sameSite` null = `session.cookie_samesite`, else `Lax`. Wrong types throw `InvalidArgumentException`. Needs sessionadmin ^3.0.5.
 
 On readonly routes the lock is released **before the route middlewares and the controller**, so parallel requests are no longer serialized. Writes to `$_SESSION` made after the release are lost (logged when debug is on); use `write()`. `createUserSession()` and `terminate()` reopen the session by themselves. The default mode is `session.default_mode = 'write'`. Recommended: `session.use_strict_mode=1`. Each request sends exactly one session cookie, with `HttpOnly` (needs `seba1rx/sessionadmin` ^3.0.2, where `createUserSession()` throws `SessionAdminException` if the id can not be replaced, and random id rotation is off).
 
@@ -172,7 +174,7 @@ On readonly routes the lock is released **before the route middlewares and the c
 - **Multitenancy:** see the section below.
 - **Security:** `Security\Crypt` (AES-256-GCM; `APP_KEY=kid:base64:...`, older keys in `APP_KEYS_OLD`). Eloquent casts `Casts\Encrypted` and `EncryptedArray`, the `HidesEncryptedAttributes` trait, and `Redactor` to mask secrets.
 - **Config and logs:** `Config\Env::load($dir, required: [...])` has opt-in required variables; without `APP_ENV`, `Env::environment()` returns `production`. `Config::load()` and `Config::cache()`. Logging: `Logging\Log::channel()` (`JsonLogger`, one JSON line per entry), `LogContext` (adds `request_id` and the tenant), `AuditLog`.
-- **Health:** `/health` and `/ready` are added unless the app defines those paths. Add readiness checks with `Health::check('name', fn () => true|string)`.
+- **Health:** `/health` and `/ready` are added unless the app defines those paths. Add readiness checks with `Health::check('name', fn () => true|string)`; return `Health::skipped('reason')` when there is nothing to check (passes, `"skipped": true`). An exception answers `check failed` and is logged (`/ready` is public). The default `database` check is skipped without Eloquent.
 - **Testing:** the `Testing\InteractsWithHttp` trait gives `http()`, `json()`, `signed()` and `assertTenantScoped()`. Errors use the JSON format of 1.1 unless `$negotiateErrorFormat = true`. Also `TestResponse` and `InteractsWithDatabase::migrateFresh()`.
 - **Paths:** use `Support\Paths::base()`, `config()`, `storage()` and `appDir()` (the directory of the app's `App\` namespace, from its composer.json; `make:*` and `tenancy:audit` use it). The app root comes from `APP_ROOT`, then the parent of `DOCUMENT_ROOT`, then the current directory. Never reach app files with `__DIR__`, because this package lives in `vendor/`.
 
@@ -244,7 +246,7 @@ Rules for interfaces in PHP 8.4: methods are always `public`, and properties onl
 src/
 ├── App.php                  singleton (app()); init(), run(), handle()
 ├── bootstrap.php            reference bootstrap (the app ships its own)
-├── globalScopeFunctions.php clog(), config()
+├── globalScopeFunctions.php clog() (writes to PHP's error log, not the browser), config()
 ├── Cache/                   FileCache, ArrayCache, Cache (default store)
 ├── Config/                  Env, Config, MissingEnvironmentException
 ├── Console/                 Kernel, Command, Commands/ (queue, schedule, migrate, route, make, config, tenancy)

@@ -2,7 +2,7 @@
  * Engeen — SweetAlert2 Dialog Driver
  *
  * Full coverage of all Commands.php dialog and toast commands.
- * Requires SweetAlert2 v11+ loaded before this script.
+ * Requires SweetAlert2 11.15 or later (dialogs use the `draggable` option) loaded before this script.
  *
  * Usage:
  *   <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
@@ -126,9 +126,14 @@ const EngeenSwal2Driver = {
     },
 
     /**
-     * Close any visible SweetAlert2 dialog.
+     * Close the visible SweetAlert2 dialog (the loading one, typically).
+     *
+     * A toast is left alone: SweetAlert2 shows one popup at a time, so a toast shown while
+     * handling a response replaces the loading dialog, and closing it would hide the toast
+     * at once. It closes itself when its timer ends.
      */
     close: () => {
+        if (Swal.isVisible() && Swal.getPopup()?.classList.contains('swal2-toast')) return;
         Swal.close();
     },
 
@@ -138,7 +143,7 @@ const EngeenSwal2Driver = {
      */
     loading: (title) => {
         Swal.fire({
-            title:             title ?? 'Procesando solicitud',
+            title:             title ?? 'Processing request',
             allowOutsideClick: false,
             showConfirmButton: false,
             didOpen:           () => { Swal.showLoading(); },
