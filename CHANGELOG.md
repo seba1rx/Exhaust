@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.4.0 (2026-12-03)
+
+Tests that go through the whole app, the `echo` command in `engeen.js`, dialogs with a timer that close by themselves, and more session options.
+
+### Added
+
+- **`InteractsWithHttp::throughApp()`** sends a test request through `App::handle()`, as a web server request runs. `http()` calls the router directly, so the SPA flow (a navigation to an `spa` route renders the main template), `request.csrf`, `readOnlySession()`, `noStore()`, `Commands::header()`, the `onResponse()` hooks and the production error format never ran there, and a test could pass while production answered something else. `throughApp()` needs a booted app.
+- **`TestResponse::header($name)`** (null when missing) and **`assertHeaderContains($name, $text)`**, for values such as `text/html; charset=utf-8`.
+- **`RequireCredentialVersion` takes a `'Class::staticMethod'` string or an invocable class name** besides a closure, and the new **`credentials` alias** uses it in route specs, which the route cache accepts: `->middleware('credentials:App\Models\User::currentCredentialVersion')`. A string that is not usable throws `InvalidArgumentException` when the middleware is built.
+- **More `ExhaustSessionAdmin` options** (the class is final, so they come in `$conf`): `sessionName`, `rotationChance`, `rotationGraceSeconds`, `replacedIdTtl` and `keys`. The reference `bootstrap.php` reads them from the `session` section of the configuration; `null` keeps the sessionadmin default.
+- **`engeen.js` handles the `echo` command** (`Commands::echo()`): the document replaces the page (metas, title and stylesheets in the head, then the body) and its scripts run in order, without loading again those already on the page. The other commands of the response apply to the new page. A `fetch` answered with `echo` used to end in `onError` ("Unexpected response"). New `Engeen.renderDocument(html)`.
+- Unit tests of `engeen.js` and the dialog drivers in `tests/js` (`node --test tests/js`), run by PHPUnit when Node.js is installed.
+
+### Changed — check when upgrading
+
+- **SweetAlert2 driver, dialogs with a timer.** A dialog with a timer and no buttons no longer shows an Ok button (it closes by itself). The timer callback is now the dialog's default action: it runs whenever the dialog closes without a button callback (timer end, Escape, a button without callback, closed by code); before, it ran only when the timer ended, so closing the dialog early skipped it.
+- **`engeen.js` and the drivers can run more than once in a page.** They are declared as `var Engeen = globalThis.Engeen ?? {...}` (also `EngeenSwal2Driver` and `EngeenNotiflixDriver`) instead of `const`: running the script again (a document rendered by `echo` that includes it) keeps the first object and its registered driver, instead of throwing "Identifier has already been declared". They are now properties of `window`.
+- **`ExhaustSessionAdmin` refuses a negative `sessionLifetime`** (it was accepted). The new options are checked too: a wrong value throws `InvalidArgumentException`.
+- **The `credentials` middleware alias is built in.** An app that registered its own `credentials` alias keeps it (its `Pipeline::alias()` call replaces the built-in one), but `Pipeline::resetAliases()` brings back the built-in one.
+
+### Documentation
+
+- README and `llms.txt`: a navigation to an `spa` route never reaches the controller (nor its middlewares), with a shell example; what `http()` and `throughApp()` cover.
+- `llms.txt` listed the dialog timer callbacks as rejected by `validateCommands()`; that was fixed in 1.3.0.
+
 ## 1.3.3 (2026-12-03)
 
 Maintenance pages with Twig, safe minification, no database connection on every request, and the session cookie behind a TLS proxy. Requires `seba1rx/sessionadmin` ^3.0.5.

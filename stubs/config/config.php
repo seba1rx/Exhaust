@@ -78,6 +78,19 @@ return [
         'secure' => null,
         'sameSite' => null,
         /**
+         * More session options; null keeps the sessionadmin default:
+         * + sessionName: cookie name (default 'SESSION')
+         * + rotationChance: % (0-100) of authenticated requests that rotate the id (default 0)
+         * + rotationGraceSeconds: seconds a rotated id still forwards to the new one (default 30)
+         * + replacedIdTtl: seconds an id replaced by a login/logout stays cookie-less (default 60)
+         * + keys: name => value put into $_SESSION when missing
+         */
+        'sessionName' => null,
+        'rotationChance' => null,
+        'rotationGraceSeconds' => null,
+        'replacedIdTtl' => null,
+        'keys' => null,
+        /**
          * Session mode of routes that do not set one ('write' or 'readonly').
          * readonly releases the session lock before the controller, so
          * parallel requests of one user do not wait for each other, but what

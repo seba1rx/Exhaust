@@ -24,8 +24,10 @@
  *     ⚠️  question                        (mapped to info)
  *     ✅  duration
  *     ✅  position
+ *
+ * Running this script again keeps the first EngeenNotiflixDriver.
  */
-const EngeenNotiflixDriver = {
+var EngeenNotiflixDriver = globalThis.EngeenNotiflixDriver ?? {
 
     /**
      * Throws a descriptive error if the Notiflix global is not available.

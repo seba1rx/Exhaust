@@ -1,0 +1,139 @@
+/**
+ * Unit tests of the client scripts (engeen.js and its dialog drivers), run with `node --test tests/js`.
+ * The scripts are classic browser scripts: they run here in a vm context with stubbed globals.
+ */
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const js = (file) => fs.readFileSync(path.join(__dirname, '../../resources/js', file), 'utf8');
+
+/** A context that behaves like a page: the scripts run in it as classic scripts. */
+function page(extra = {}) {
+    const ctx = vm.createContext({ console: { log: () => {} }, ran: [], ...extra });
+    vm.runInContext('globalThis.window = globalThis', ctx);
+    return ctx;
+}
+
+/** A SweetAlert2 stand-in: records the options and closes with the given result. */
+function swal(result) {
+    const fired = [];
+    const Swal = {
+        DismissReason: { backdrop: 'backdrop', cancel: 'cancel', close: 'close', esc: 'esc', timer: 'timer' },
+        fire: (options) => { fired.push(options); return Promise.resolve(result); },
+        isVisible: () => false,
+        getPopup: () => null,
+        close: () => {},
+    };
+    return { Swal, fired };
+}
+
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+// --- re-execution (a document written again loads the scripts again) ---
+
+for (const file of ['engeen.js', 'drivers/engeen-swal2-driver.js', 'drivers/engeen-notiflix-driver.js']) {
+    test(`${file} can run twice in the same page`, () => {
+        const ctx = page();
+        vm.runInContext(js(file), ctx);
+        assert.doesNotThrow(() => vm.runInContext(js(file), ctx));
+    });
+}
+
+test('running engeen.js again keeps the registered driver', () => {
+    const ctx = page();
+    vm.runInContext(js('engeen.js'), ctx);
+    vm.runInContext('Engeen.setDialogDriver({ dialog() {}, toast() {}, close() {}, loading() {} })', ctx);
+    vm.runInContext(js('engeen.js'), ctx);
+    assert.notEqual(vm.runInContext('Engeen._dialogDriver', ctx), null);
+});
+
+// --- echo ---
+
+test('echo is a command', () => {
+    const ctx = page();
+    vm.runInContext(js('engeen.js'), ctx);
+    assert.equal(vm.runInContext('Engeen.hasCommands({ echo: "<!DOCTYPE html><title>x</title>" })', ctx), true);
+});
+
+test('echo renders the document before the other commands', async () => {
+    const ctx = page({ document: { getElementById: (id) => (id === 'box' ? { set innerHTML(v) { ctx.ran.push('html ' + v); } } : null) } });
+    vm.runInContext(js('engeen.js'), ctx);
+    vm.runInContext(`
+        Engeen.renderDocument = async (html) => { ran.push('echo ' + html); };
+        Engeen.console.warning = (text) => ran.push('warning ' + text);
+    `, ctx);
+
+    await vm.runInContext('Engeen.executeCommands({ echo: "<p>doc</p>", html: { box: "x" } })', ctx);
+    await vm.runInContext('Engeen.executeCommands({ echo: "<p>only</p>" })', ctx);
+
+    assert.deepEqual([...ctx.ran], ['echo <p>doc</p>', 'html x', 'echo <p>only</p>']);
+});
+
+// --- swal2 driver: dialogs with a timer ---
+
+function driverWith(result) {
+    const { Swal, fired } = swal(result);
+    const ctx = page({ Swal });
+    vm.runInContext(js('drivers/engeen-swal2-driver.js'), ctx);
+    return { ctx, fired, dialog: (args) => vm.runInContext('EngeenSwal2Driver', ctx).dialog(args) };
+}
+
+test('a dialog with a timer and no buttons shows no Ok button', () => {
+    const { dialog, fired } = driverWith({ isDismissed: true, dismiss: 'timer' });
+    dialog({ type: 'success', title: 'Saved', timer: { time: 1000 } });
+    assert.equal(fired[0].showConfirmButton, false);
+});
+
+test('a dialog without buttons nor timer keeps the Ok button', () => {
+    const { dialog, fired } = driverWith({ isConfirmed: true });
+    dialog({ type: 'info', title: 'Hi' });
+    assert.equal(fired[0].showConfirmButton, true);
+    assert.equal(fired[0].confirmButtonText, 'Ok');
+});
+
+for (const [name, result] of [
+    ['the timer ends', { isDismissed: true, dismiss: 'timer' }],
+    ['Escape closes it', { isDismissed: true, dismiss: 'esc' }],
+    ['it is closed by code', { isDismissed: true, dismiss: undefined }],
+]) {
+    test(`the timer callback runs when ${name}`, async () => {
+        const { ctx, dialog } = driverWith(result);
+        dialog({ type: 'success', title: 'Logged in', timer: { time: 1000, callback: "ran.push('timer')" } });
+        await tick();
+        assert.deepEqual([...ctx.ran], ['timer']);
+    });
+}
+
+test('a button without callback falls back to the timer callback', async () => {
+    const { ctx, dialog } = driverWith({ isConfirmed: true });
+    dialog({ type: 'success', buttons: { confirm: { text: 'Ok' } }, timer: { time: 1000, callback: "ran.push('timer')" } });
+    await tick();
+    assert.deepEqual([...ctx.ran], ['timer']);
+});
+
+test('a button callback runs instead of the timer callback', async () => {
+    const { ctx, dialog } = driverWith({ isConfirmed: true });
+    dialog({
+        type: 'success',
+        buttons: { confirm: { text: 'Continue', callback: "ran.push('confirm')" } },
+        timer: { time: 1000, callback: "ran.push('timer')" },
+    });
+    await tick();
+    assert.deepEqual([...ctx.ran], ['confirm']);
+});
+
+test('cancel with a callback runs only the cancel callback', async () => {
+    const { ctx, dialog } = driverWith({ isDismissed: true, dismiss: 'cancel' });
+    dialog({
+        type: 'question',
+        buttons: { cancel: { text: 'No', callback: "ran.push('cancel')" } },
+        timer: { time: 1000, callback: "ran.push('timer')" },
+    });
+    await tick();
+    assert.deepEqual([...ctx.ran], ['cancel']);
+});

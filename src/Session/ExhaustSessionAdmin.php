@@ -34,8 +34,17 @@ final class ExhaustSessionAdmin extends SessionAdmin implements ReleasableSessio
      * The class is final, so the options of sessionadmin come in through $conf. A missing (or
      * null) option keeps the sessionadmin default.
      *
-     * @param array{sessionLifetime?: int|numeric-string|null, secure?: bool|null, sameSite?: string|null, trustedProxies?: list<string>|null} $conf
+     * @param array{sessionLifetime?: int|numeric-string|null, secure?: bool|null, sameSite?: string|null, trustedProxies?: list<string>|null, sessionName?: string|null, rotationChance?: int|numeric-string|null, rotationGraceSeconds?: int|numeric-string|null, replacedIdTtl?: int|numeric-string|null, keys?: array<string, mixed>|null} $conf
      *        + sessionLifetime: idle seconds before the session expires
+     *        + sessionName: name of the session cookie (default SESSION): letters, digits and
+     *          underscores, not only digits
+     *        + rotationChance: percentage (0-100) of authenticated requests that rotate the id
+     *          at random (default 0, off)
+     *        + rotationGraceSeconds: seconds a rotated id keeps forwarding to the new one
+     *          (default 30)
+     *        + replacedIdTtl: seconds the id replaced by a login or a logout stays a guest
+     *          without a cookie (default 60)
+     *        + keys: name => value loaded into $_SESSION when missing
      *        + secure: force the Secure flag of the cookie; null decides per request (HTTPS, or
      *          X-Forwarded-Proto https from a trusted proxy)
      *        + sameSite: 'Lax', 'Strict' or 'None' (None only with Secure); null uses
@@ -46,12 +55,44 @@ final class ExhaustSessionAdmin extends SessionAdmin implements ReleasableSessio
      */
     public function __construct(array $conf = [])
     {
-        $lifetime = $conf['sessionLifetime'] ?? null;
+        $lifetime = self::seconds($conf, 'sessionLifetime');
         if ($lifetime !== null) {
-            if (!is_int($lifetime) && !(is_string($lifetime) && ctype_digit($lifetime))) {
-                throw new \InvalidArgumentException('sessionLifetime must be a number of seconds');
+            $this->sessionLifetime = $lifetime;
+        }
+
+        $name = $conf['sessionName'] ?? null;
+        if ($name !== null) {
+            // session_name() accepts letters and digits; a name of digits only is refused by PHP
+            if (!is_string($name) || preg_match('/^[A-Za-z0-9_]+$/', $name) !== 1 || ctype_digit($name)) {
+                throw new \InvalidArgumentException('sessionName must contain only letters, digits and underscores, and not only digits');
             }
-            $this->sessionLifetime = (int) $lifetime;
+            $this->sessionName = $name;
+        }
+
+        $chance = self::seconds($conf, 'rotationChance');
+        if ($chance !== null) {
+            if ($chance > 100) {
+                throw new \InvalidArgumentException('rotationChance must be a percentage from 0 to 100');
+            }
+            $this->rotationChance = $chance;
+        }
+
+        $grace = self::seconds($conf, 'rotationGraceSeconds');
+        if ($grace !== null) {
+            $this->rotationGraceSeconds = $grace;
+        }
+
+        $ttl = self::seconds($conf, 'replacedIdTtl');
+        if ($ttl !== null) {
+            $this->replacedIdTtl = $ttl;
+        }
+
+        $keys = $conf['keys'] ?? null;
+        if ($keys !== null) {
+            if (!is_array($keys) || ($keys !== [] && array_is_list($keys))) {
+                throw new \InvalidArgumentException('keys must be an array of name => value');
+            }
+            $this->keys = $keys;
         }
 
         $secure = $conf['secure'] ?? null;
@@ -171,6 +212,30 @@ final class ExhaustSessionAdmin extends SessionAdmin implements ReleasableSessio
     {
         $this->reopen();
         parent::terminate();
+    }
+
+    /**
+     * Reads a whole non-negative number option (an int or a string of digits, as from an
+     * environment variable).
+     *
+     * @param array<string, mixed> $conf
+     * @param string $option
+     * @return int|null null when the option is missing or null
+     * @throws \InvalidArgumentException when the value is not a whole non-negative number
+     */
+    private static function seconds(array $conf, string $option): ?int
+    {
+        $value = $conf[$option] ?? null;
+        if ($value === null) {
+            return null;
+        }
+        if (is_int($value) && $value >= 0) {
+            return $value;
+        }
+        if (is_string($value) && ctype_digit($value)) {
+            return (int) $value;
+        }
+        throw new \InvalidArgumentException("{$option} must be a whole number, 0 or more");
     }
 
     /**

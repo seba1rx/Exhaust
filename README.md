@@ -151,6 +151,7 @@ Routes without a mode follow `session.default_mode` (`'write'` by default); `/he
 - Reopening needs no output yet: after `echo` it throws `SessionReopenException` (buffer with `ob_start()`).
 - Each request sends exactly one session cookie, with `HttpOnly`, `SameSite` (default `Lax`) and `Secure` under HTTPS. This needs `seba1rx/sessionadmin` 3.0.5 or later.
 - Behind a load balancer that terminates TLS, PHP sees plain HTTP. List the balancer in `request.trusted_proxies` and pass the options to the session manager (the reference `bootstrap.php` does): `new ExhaustSessionAdmin(['sessionLifetime' => 1800, 'secure' => null, 'sameSite' => null, 'trustedProxies' => ['10.0.0.0/8']])`. With `secure => null` the cookie gets `Secure` when the request is HTTPS or the last `X-Forwarded-Proto` from a trusted proxy is `https`; `true`/`false` force it. `sameSite` is `'Lax'`, `'Strict'` or `'None'` (`None` only with `Secure`); `null` uses `session.cookie_samesite`, else `Lax`. A wrong type throws `InvalidArgumentException`.
+- The other sessionadmin options also go in that array (the class is final): `sessionName` (cookie name, default `SESSION`), `rotationChance` (0-100, % of authenticated requests that rotate the id, default 0), `rotationGraceSeconds` (default 30), `replacedIdTtl` (default 60) and `keys` (`name => value` put into `$_SESSION` when missing). The reference `bootstrap.php` reads them from the `session` section of `config/config.php`; `null` keeps the default.
 - `createUserSession()` replaces the id before authenticating. If it can not (output already sent) it throws `SessionAdminException` (`SessionReopenException` on a released session) and the user is not logged in; a session that was already authenticated stays so. Catch both, call `terminate()` and answer with a dialog. Do not fire parallel requests while it runs: one that still carries the old id can overwrite the new cookie.
 - `createUserSession()` (login) and `terminate()` (logout) reopen the session by themselves, and the new session id reaches the browser in the response cookie. Keep `session.use_strict_mode=1` (the production recommendation): it makes PHP reject session ids it did not create. **When upgrading from `seba1rx/sessionadmin` 3.0.1 or earlier, empty the session store on deploy** (everyone logs in again): sessions already authenticated are not invalidated by the upgrade.
 - Parallel requests see a snapshot: a read-only request does not see what a concurrent write request saves after it started.
@@ -301,6 +302,8 @@ Commands::dialog(type: 'info', options: Commands::dialogBuilder(
 | `timer` | array\|null | `{?time: int (ms, multiple of 1000), ?callback}` |
 | `showLoading` | string\|true\|null | Show a loading indicator inside the dialog |
 
+A dialog without buttons shows an Ok button, unless it has a timer: then it closes by itself. With the SweetAlert2 driver the timer callback is the dialog's default action: it runs whenever the dialog closes without a button callback (the timer ends, Escape, a button without callback, closed by code). A button with a callback runs only its own.
+
 ---
 
 ### `toast` — SweetAlert2 toast notification
@@ -349,7 +352,7 @@ Commands::console_log(['key' => 'value', 'count' => 3]);
 
 ### `echo` — send a full HTML page
 
-Used for navigation requests. The content bypasses the commands engine and is rendered directly as HTML.
+Sends a whole HTML document as `{"echo": "<!DOCTYPE html>..."}`. `engeen.js` (1.4.0 or later) replaces the page with it: the head gets its metas, title and stylesheets, the body is replaced, and its scripts run in order (scripts already on the page are not loaded again). The other commands of the same response then apply to the new page. Remember that a navigation to an `spa` route never reaches the controller: the document arrives through `fetch`.
 
 ```php
 Commands::echo(html: app()->render('landing/landing.html.twig'));
@@ -874,6 +877,30 @@ $routes->get('/status', [StatusController::class])->api();   // single route
 
 Every error has the right status in every format; see [HTTP errors and status codes](#http-errors-and-status-codes).
 
+#### A navigation to an `spa` route never reaches the controller
+
+A browser navigation (a typed URL, a link, a reload, `location.href = ...`) to an `spa` route gets the main template with 200. The route's controller, its middlewares and its validators **do not run**: an auth middleware answers 401 only to the `fetch` that asks for the view, never to the navigation. So:
+
+- the main template is a shell: it must not hold private data, and it loads the view of the current URL with `fetch`;
+- guards belong in route middlewares, which run on that `fetch`;
+- `http()` in tests calls the controller directly; use `throughApp()` to test what a browser gets (see [Testing helpers](#testing-helpers)).
+
+A minimal shell script (the main template includes `engeen.js` and a driver):
+
+```js
+// on "/" the shell is the page; on any other path, ask the route for its view
+if (location.pathname !== '/') {
+    fetch(location.pathname + location.search, { headers: { 'X-Requested-With': 'fetch', 'Accept': 'application/json' } })
+        .then(async (res) => {
+            if (res.status === 401) return Engeen.route('/login');        // the middleware ran here
+            const data = await res.json().catch(() => null);
+            Engeen.hasCommands(data) ? Engeen.executeCommands(data)      // html, echo (a whole page), dialog...
+                                     : Engeen.request.onError(res.status, data);
+        })
+        .catch(() => Engeen.request.onError(0, null));
+}
+```
+
 Set `"headless" => true` in `config/config.php` for an API-only app: no template engine is loaded and every route behaves like `api`.
 
 ### Responses
@@ -1167,7 +1194,7 @@ CredentialVersion::remember($user->credential_version);   // integer that grows 
 ```
 
 - **Client IP:** `$request->clientIp()` reads `X-Forwarded-For` only when `REMOTE_ADDR` is in `request.trusted_proxies`, and takes the right-most untrusted hop. `RateLimit` uses it.
-- **Other sessions of a user:** `new RequireCredentialVersion(fn ($userId) => User::find($userId)?->credential_version)` logs out sessions opened with an older version (401).
+- **Other sessions of a user:** `new RequireCredentialVersion(fn ($userId) => User::find($userId)?->credential_version)` logs out sessions opened with an older version (401). The resolver can also be a `'Class::staticMethod'` string or the name of an invocable class, which work in route specs and in the route cache: `->middleware('credentials:App\Models\User::currentCredentialVersion')`. A string that names no public static method nor invocable class throws `InvalidArgumentException` when the middleware is built.
 - **CSRF:** print `Csrf::metaTag()` in the shell's `<head>`; `engeen.js` sends it as `X-CSRF-Token` on every request that is not GET. Check it with `'request' => ['csrf' => true]` (every SPA route) or the `csrf` middleware alias. A mismatch answers 419. The token lives in the session: login keeps it, logout replaces it. A login page (guest session) needs `seba1rx/sessionadmin` 3.0.4 or later, which keeps guest data between requests.
 
 ## Environment, configuration and logging
@@ -1211,6 +1238,16 @@ final class UberWebhookTest extends TestCase
 ```
 
 Exceptions in `http()` become the error answer with debug on. By default the body is JSON (text on raw routes) whatever the headers, as in 1.1; set `protected bool $negotiateErrorFormat = true;` in the test to get the production format (commands for `X-Requested-With`, curtains for `Accept: text/html`, ...).
+
+`http()` calls the router directly: the route middlewares, the validators and the controller. `throughApp()` takes the same arguments and sends the request through `App::handle()`, as a web server request runs: it also applies the SPA flow (a GET navigation to an `spa` route renders the main template), `request.csrf`, `readOnlySession()`, `noStore()`, `Commands::header()`, the `onResponse()` hooks and the production error format. It needs a booted app (require the app's bootstrap in the PHPUnit bootstrap), and the commands and headers left by the controller are dropped after each call.
+
+```php
+$this->throughApp('POST', '/save', ['X-Requested-With' => 'fetch'])->assertStatus(419);          // request.csrf
+$this->throughApp('GET', '/users')->assertHeaderContains('Content-Type', 'text/html');             // the shell
+$this->throughApp('GET', '/report', ['X-Requested-With' => 'fetch'])->header('Cache-Control');     // 'no-store, private'
+```
+
+`TestResponse` has `assertStatus()`, `assertSuccessful()`, `assertJson()`, `assertJsonPath()`, `assertHeader($name, $exact)`, `assertHeaderContains($name, $text)`, `header($name)` (null when missing), `json($path)` and `body()`.
 
 `InteractsWithDatabase::migrateFresh($connection, $path)` rebuilds a test database. Fakes: `Queue::fake()`, `Http::fake()`, `ArrayCache`.
 

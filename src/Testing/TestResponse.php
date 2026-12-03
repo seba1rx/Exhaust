@@ -92,6 +92,34 @@ final class TestResponse
     }
 
     /**
+     * Asserts a header is present and its value contains the given text.
+     *
+     *   $response->assertHeaderContains('Content-Type', 'text/html');
+     *
+     * @param string $name header name (case-insensitive)
+     * @param string $needle text the value must contain
+     * @return static
+     */
+    public function assertHeaderContains(string $name, string $needle): static
+    {
+        $actual = $this->response->getHeader($name);
+        Assert::assertNotNull($actual, "Header '{$name}' is missing");
+        Assert::assertStringContainsString($needle, $actual, "Header '{$name}' does not contain '{$needle}'");
+        return $this;
+    }
+
+    /**
+     * Returns a header value.
+     *
+     * @param string $name header name (case-insensitive)
+     * @return string|null null when the header is not set
+     */
+    public function header(string $name): ?string
+    {
+        return $this->response->getHeader($name);
+    }
+
+    /**
      * Decodes the JSON body, optionally at a dot-notation path.
      *
      * @param string|null $path

@@ -10,6 +10,7 @@ use Exhaust\Exceptions\ErrorResponder;
 use Exhaust\Health\Health;
 use Exhaust\Http\ResponseFormat;
 use Exhaust\Request\Request;
+use Exhaust\Response\Commands;
 use Exhaust\Response\Response;
 use Exhaust\Routing\Router;
 use Exhaust\Support\Paths;
@@ -36,6 +37,12 @@ use PHPUnit\Framework\Assert;
  *
  * Requests need no X-Requested-With. The routes come from config/routes.php
  * unless the test overrides router().
+ *
+ * http() calls the router directly: route middlewares, validators and the controller.
+ * throughApp() sends the request through App::handle(), as a web server does: it also
+ * applies the SPA flow (a GET navigation renders the main template and never reaches the
+ * controller), request.csrf, readOnlySession(), noStore(), Commands::header(), the
+ * onResponse() hooks and the production error format. It needs a booted app.
  */
 trait InteractsWithHttp
 {
@@ -84,6 +91,44 @@ trait InteractsWithHttp
             $response = $this->exhaustErrorResponse($e, $request);
         }
         return new TestResponse($response);
+    }
+
+    /**
+     * Sends a request through App::handle(), the way a web server request runs.
+     *
+     *   $this->throughApp('POST', '/save', ['X-Requested-With' => 'fetch'])->assertStatus(419); // request.csrf
+     *   $this->throughApp('GET', '/users', ['Accept' => 'text/html'])->assertHeaderContains('Content-Type', 'text/html');
+     *
+     * Unlike http(), errors are answered as the app answers them (format negotiated from the
+     * headers, debug as configured) and SPA routes follow the navigation/async split: send
+     * X-Requested-With to reach the controller of an spa route. The commands and headers
+     * left by the controller are dropped afterwards, and the app's router is restored.
+     *
+     * @param string $method
+     * @param string $uri path with optional query string
+     * @param array<string, string> $headers
+     * @param string|array<mixed> $body raw body, or an array sent as JSON
+     * @param array<string, mixed> $server extra server params (e.g. REMOTE_ADDR)
+     * @return TestResponse
+     * @throws \LogicException when the app was not booted (no configuration)
+     */
+    protected function throughApp(string $method, string $uri, array $headers = [], string|array $body = '', array $server = []): TestResponse
+    {
+        $app = App::getInstance();
+        if (!isset($app->conf)) {
+            throw new \LogicException('throughApp() needs a booted app: require the app bootstrap in the PHPUnit bootstrap');
+        }
+
+        Commands::reset();
+        $router = $app->router;
+        $app->request = Request::create($method, $uri, $headers, $body, $server);
+        $app->router = $this->router();
+        try {
+            return new TestResponse($app->handle());
+        } finally {
+            Commands::reset();
+            $app->router = $router;   // the app's own router for whatever runs next
+        }
     }
 
     /**

@@ -190,6 +190,80 @@ final class ExhaustSessionAdminTest extends TestCase
         yield 'sessionLifetime not a number' => [['sessionLifetime' => 'one hour']];
     }
 
+    /**
+     * The other protected options of sessionadmin also come in through $conf (the class is final).
+     */
+    public function test_constructor_takes_the_name_rotation_and_keys_options(): void
+    {
+        $s = new ExhaustSessionAdmin([
+            'sessionName' => 'APPSID',
+            'rotationChance' => '5',
+            'rotationGraceSeconds' => 10,
+            'replacedIdTtl' => 0,
+            'keys' => ['theme' => 'light'],
+        ]);
+        $read = static fn (string $p): mixed => (new \ReflectionProperty($s, $p))->getValue($s);
+
+        $this->assertSame('APPSID', $read('sessionName'));
+        $this->assertSame(5, $read('rotationChance'));
+        $this->assertSame(10, $read('rotationGraceSeconds'));
+        $this->assertSame(0, $read('replacedIdTtl'));
+        $this->assertSame(['theme' => 'light'], $read('keys'));
+    }
+
+    public function test_the_name_and_keys_reach_the_session(): void
+    {
+        $out = Subprocess::run(<<<'PHP'
+            $dir = sys_get_temp_dir() . '/exhaust-sess-' . bin2hex(random_bytes(4));
+            mkdir($dir);
+            session_save_path($dir);
+            ob_start();
+            $s = new Exhaust\Session\ExhaustSessionAdmin(['sessionName' => 'APPSID', 'keys' => ['theme' => 'light']]);
+            $s->activateSession();
+            $out = ['name' => session_name(), 'theme' => $_SESSION['theme'] ?? null];
+            while (ob_get_level() > 0) { ob_end_clean(); }
+            exec('rm -rf ' . escapeshellarg($dir));
+            echo "\n" . json_encode($out);
+            PHP);
+
+        $this->assertSame(['name' => 'APPSID', 'theme' => 'light'], $out);
+    }
+
+    public function test_without_the_other_options_sessionadmin_defaults_stay(): void
+    {
+        $s = new ExhaustSessionAdmin();
+        $read = static fn (string $p): mixed => (new \ReflectionProperty($s, $p))->getValue($s);
+
+        $this->assertSame('SESSION', $read('sessionName'));
+        $this->assertSame(0, $read('rotationChance'));
+        $this->assertSame(30, $read('rotationGraceSeconds'));
+        $this->assertSame(60, $read('replacedIdTtl'));
+        $this->assertSame([], $read('keys'));
+    }
+
+    /**
+     * @return iterable<string, array{0: array<string, mixed>}>
+     */
+    public static function invalidOtherOptions(): iterable
+    {
+        yield 'sessionName empty' => [['sessionName' => '']];
+        yield 'sessionName with a separator' => [['sessionName' => 'my=sid']];
+        yield 'sessionName only digits' => [['sessionName' => '123']];
+        yield 'sessionName not string' => [['sessionName' => 5]];
+        yield 'rotationChance over 100' => [['rotationChance' => 101]];
+        yield 'rotationChance negative' => [['rotationChance' => -1]];
+        yield 'rotationGraceSeconds negative' => [['rotationGraceSeconds' => -5]];
+        yield 'replacedIdTtl not a number' => [['replacedIdTtl' => 'a minute']];
+        yield 'keys not an array' => [['keys' => 'theme']];
+        yield 'keys a list' => [['keys' => ['light']]];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('invalidOtherOptions')]
+    public function test_invalid_other_options_are_refused(array $conf): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        new ExhaustSessionAdmin($conf);
+    }
     #[\PHPUnit\Framework\Attributes\DataProvider('invalidOptions')]
     public function test_invalid_options_are_refused(array $conf): void
     {

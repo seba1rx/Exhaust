@@ -2,6 +2,15 @@
 
 Checklists for apps that consume `seba1rx/exhaust`. Details of each change are in [CHANGELOG.md](CHANGELOG.md).
 
+## 1.3.3 → 1.4.0
+
+- [ ] `composer update seba1rx/exhaust` and republish the assets (`engeen.js` and the drivers) into `public/`.
+- [ ] Dialogs with a `timer` callback: the callback now also runs when the dialog is closed early (Escape, a button without callback, closed by code). If an action must run only when the time is up, give the buttons their own callbacks. A dialog with a timer and no buttons has no Ok button any more.
+- [ ] Remove workarounds for the `echo` command in your shell (for example a custom `renderDocument`): `engeen.js` handles it now. Code that relied on `typeof Engeen` being undefined on `window` (`const`) sees a `window.Engeen` now.
+- [ ] Optional: replace a `RequireCredentialVersion` wrapper class with the `credentials:Class::staticMethod` spec, and use `throughApp()` in tests that need the SPA flow, CSRF or response headers.
+- [ ] Optional: add `sessionName`, `rotationChance`, `rotationGraceSeconds`, `replacedIdTtl` and `keys` (all `null`) to the `session` section of `config/config.php` and pass them in your `bootstrap.php`, as the reference one does.
+- [ ] A negative `sessionLifetime` throws now.
+
 ## 1.3.2 → 1.3.3
 
 - [ ] `composer update seba1rx/exhaust seba1rx/sessionadmin` (sessionadmin ^3.0.5 is required).

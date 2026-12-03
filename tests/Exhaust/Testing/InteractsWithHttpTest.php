@@ -131,4 +131,27 @@ final class InteractsWithHttpTest extends TestCase
             Model::unsetConnectionResolver();
         }
     }
+    public function test_header_reads_a_header_by_any_case(): void
+    {
+        $r = new \Exhaust\Testing\TestResponse(Response::html('<p>x</p>'));
+
+        $this->assertSame('text/html; charset=utf-8', $r->header('content-type'));
+        $this->assertNull($r->header('X-Missing'));
+    }
+
+    public function test_assert_header_contains(): void
+    {
+        $r = new \Exhaust\Testing\TestResponse(Response::html('<p>x</p>'));
+        $r->assertHeaderContains('Content-Type', 'text/html')->assertHeaderContains('content-type', 'charset=utf-8');
+
+        try {
+            $r->assertHeaderContains('Content-Type', 'application/json');
+            $this->fail('a value that is not contained must fail');
+        } catch (AssertionFailedError $e) {
+            $this->assertStringContainsString('Content-Type', $e->getMessage());
+        }
+
+        $this->expectException(AssertionFailedError::class);
+        $r->assertHeaderContains('X-Missing', 'x');
+    }
 }

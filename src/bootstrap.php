@@ -75,6 +75,12 @@ if($isCLI){
         "sessionLifetime" => $app->conf->session->sessionLifetime,
         "secure" => $app->conf->session->secure ?? null,
         "sameSite" => $app->conf->session->sameSite ?? null,
+        "sessionName" => $app->conf->session->sessionName ?? null,
+        "rotationChance" => $app->conf->session->rotationChance ?? null,
+        "rotationGraceSeconds" => $app->conf->session->rotationGraceSeconds ?? null,
+        "replacedIdTtl" => $app->conf->session->replacedIdTtl ?? null,
+        // the configuration is read as objects: back to name => value
+        "keys" => isset($app->conf->session->keys) ? json_decode((string) json_encode($app->conf->session->keys), true) : null,
         // the same proxies whose X-Forwarded-For is believed (ClientIp)
         "trustedProxies" => array_values(array_filter((array) config('request.trusted_proxies', []), 'is_string')),
     ]);

@@ -224,4 +224,116 @@ final class AuthHardeningTest extends TestCase
         $this->expectException(UnauthorizedHttpException::class);
         (new RequireCredentialVersion(fn () => null))->handle(Request::create('GET', '/'), $this->ok());
     }
+
+    public function test_the_resolver_can_be_a_static_method_string(): void
+    {
+        $mw = new RequireCredentialVersion(CredentialVersionSource::class . '::current');
+
+        $_SESSION['sessionadmin'] = ['isUser' => true, 'id_user' => 5];
+        CredentialVersion::remember(3);
+        $this->assertSame('ok', $mw->handle(Request::create('GET', '/'), $this->ok()));
+
+        CredentialVersion::remember(2);
+        $this->expectException(UnauthorizedHttpException::class);
+        $mw->handle(Request::create('GET', '/'), $this->ok());
+    }
+
+    public function test_the_resolver_can_be_an_invocable_class(): void
+    {
+        $mw = new RequireCredentialVersion(InvocableCredentialVersionSource::class);
+
+        $_SESSION['sessionadmin'] = ['isUser' => true, 'id_user' => 5];
+        CredentialVersion::remember(3);
+        $this->assertSame('ok', $mw->handle(Request::create('GET', '/'), $this->ok()));
+    }
+
+    public function test_the_credentials_alias_takes_the_resolver_from_the_spec(): void
+    {
+        $_SESSION['sessionadmin'] = ['isUser' => true, 'id_user' => 5];
+        CredentialVersion::remember(2);
+
+        try {
+            \Exhaust\Http\Pipeline::run(
+                Request::create('GET', '/'),
+                ['credentials:' . CredentialVersionSource::class . '::current'],
+                $this->ok(),
+            );
+            $this->fail('an outdated session must be rejected');
+        } catch (UnauthorizedHttpException) {
+        }
+
+        $_SESSION['sessionadmin'] = ['isUser' => true, 'id_user' => 5];
+        CredentialVersion::remember(3);
+        $this->assertSame('ok', \Exhaust\Http\Pipeline::run(
+            Request::create('GET', '/'),
+            ['credentials:' . CredentialVersionSource::class . '::current'],
+            $this->ok(),
+        ));
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function invalidResolvers(): iterable
+    {
+        yield 'unknown class' => ['App\Nope'];
+        yield 'unknown method' => [CredentialVersionSource::class . '::nope'];
+        yield 'instance method' => [CredentialVersionSource::class . '::instanceMethod'];
+        yield 'not invocable' => [CredentialVersion::class];
+        yield 'empty' => [''];
+        yield 'abstract class' => [AbstractCredentialVersionSource::class];
+        yield 'constructor with arguments' => [CredentialVersionSourceWithArguments::class];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('invalidResolvers')]
+    public function test_an_unusable_resolver_string_fails_at_construction(string $resolver): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        new RequireCredentialVersion($resolver);
+    }
+}
+
+/** Static resolver used by the credential version tests */
+final class CredentialVersionSource
+{
+    public static function current(int|string $id): ?int
+    {
+        return $id === 5 ? 3 : null;
+    }
+
+    public function instanceMethod(int|string $id): ?int
+    {
+        return 3;
+    }
+}
+
+/** Invocable resolver used by the credential version tests */
+final class InvocableCredentialVersionSource
+{
+    public function __invoke(int|string $id): ?int
+    {
+        return $id === 5 ? 3 : null;
+    }
+}
+
+/** Abstract invocable: can not be built */
+abstract class AbstractCredentialVersionSource
+{
+    public function __invoke(int|string $id): ?int
+    {
+        return 3;
+    }
+}
+
+/** Invocable that needs constructor arguments: can not be built from its name */
+final class CredentialVersionSourceWithArguments
+{
+    public function __construct(private readonly int $version)
+    {
+    }
+
+    public function __invoke(int|string $id): ?int
+    {
+        return $this->version;
+    }
 }

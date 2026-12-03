@@ -20,7 +20,7 @@ Docs in the repo: `README.md` (usage), `CHANGELOG.md` (what changed in each vers
    5. The request is dispatched:
       - `api`/`raw` routes and headless apps: always the controller, then a `Response`.
       - SPA async requests: the controller's Commands array is sent as JSON, with root `{}`.
-      - SPA navigation: the main template is rendered as HTML.
+      - SPA navigation: the main template is rendered as HTML. The controller, its middlewares and validators do NOT run: guards only answer the `fetch` the shell sends for the view (`X-Requested-With: fetch`), so the main template must hold no private data.
    6. Any `Throwable` goes to `Exceptions\ErrorResponder`.
 4. `HEAD` gets the same status and headers as `GET`, without a body.
 
@@ -57,7 +57,7 @@ $r->get('/reports', [Reports::class, 'index'])->readOnlySession();              
 - **`route:cache`:** refuses closures and middleware instances in a route's pipeline. The cache is invalidated by the mtime and size of `routes.php` and the files it includes. Side effects in `routes.php`, such as `Pipeline::alias()`, do not run when the cache is used, so they belong in the bootstrap.
 
 **Commands (SPA, static class):**
-- `Commands::html($id, $html)` (`''` empties the element, as does `clear($id)`), `log($type, $text)`, `dialog($type, $options)`, `toast($type, ['title' => ..., 'duration' => 3000, 'position' => 'top-end'])` (stays on screen), `assignValue()`, `echo()`, `apiResponse()`.
+- `Commands::html($id, $html)` (`''` empties the element, as does `clear($id)`), `log($type, $text)`, `dialog($type, $options)`, `toast($type, ['title' => ..., 'duration' => 3000, 'position' => 'top-end'])` (stays on screen), `assignValue()`, `echo()` (a whole HTML document: `engeen.js` 1.4.0+ replaces the page and runs its scripts once), `apiResponse()`. A dialog with a timer and no buttons shows no Ok button; with the SweetAlert2 driver the timer callback runs on every close not handled by a button callback (timer, Escape, button without callback, closed by code).
 - Scripts, dialog html and callbacks go through `MinifyTool`: comments are removed and spaces collapse, but strings, template literals, regexes and line breaks are kept.
 - `script($js, replace: false)` **accumulates**: several calls run in order.
 - `includeScript($url|[$urls])` and `includeCss(...)`: `engeen.js` loads these files in order, once per page, before running the other commands of the same response.
@@ -133,7 +133,7 @@ The app's NotFound controller is configurable with `Router::setNotFoundControlle
 - `Security\LoginThrottle(maxAttempts, decaySeconds, maxPerIp?, scope, store?)`: `attempt($identifier, $ip)` counts the attempt **before** the password check and returns `null` when blocked (so N concurrent requests verify at most N passwords); call `->succeeded()` on the returned `LoginAttempt` after a valid login. Keys are hashed; a block never extends itself. `retryAfter()`, `clear()`.
 - `Http\ClientIp::of($request)` / `Request::clientIp()`: the right-most hop that is not a trusted proxy; `ClientIp::bucket()` groups IPv6 by /64 (used by `RateLimit`).
 - CSRF: `Security\Csrf::token()` (kept in the session; throws without one), `rotate()`, `metaTag()`. The `VerifyCsrfToken` middleware (alias `csrf`) or `request.csrf = true` (every SPA route) answer **419** when the `X-CSRF-Token` header (or `_token` field) does not match on POST/PUT/PATCH/DELETE. `engeen.js` sends the header from `<meta name="csrf-token">`; `Engeen.setCsrfToken()` after a rotation.
-- `Security\CredentialVersion::remember($version)` at login and the `RequireCredentialVersion(fn ($userId) => $currentVersion)` middleware: sessions opened before a password change (or of a deleted user) are terminated with a 401.
+- `Security\CredentialVersion::remember($version)` at login and the `RequireCredentialVersion(fn ($userId) => $currentVersion)` middleware (the resolver may also be a `'Class::staticMethod'` string or an invocable class name; in route specs: `'credentials:App\Models\User::currentCredentialVersion'`): sessions opened before a password change (or of a deleted user) are terminated with a 401.
 - `engeen.js` masks sensitive keys (`Engeen.redactKeys`, `Engeen.redact()`) in its debug output.
 
 ---
@@ -145,7 +145,7 @@ The app's NotFound controller is configurable with `Router::setNotFoundControlle
 - `reopen()` throws `SessionReopenException` if output was already sent.
 - `write(fn () => ...)` reopens the session, runs the callback and releases it again.
 - `isReleased()` and `modifiedWhileReleased()`.
-- `new ExhaustSessionAdmin(['sessionLifetime' => 1800, 'secure' => null, 'sameSite' => null, 'trustedProxies' => [...]])`: `secure` null = HTTPS or `X-Forwarded-Proto: https` from a trusted proxy (use `request.trusted_proxies`); `sameSite` null = `session.cookie_samesite`, else `Lax`. Wrong types throw `InvalidArgumentException`. Needs sessionadmin ^3.0.5.
+- `new ExhaustSessionAdmin(['sessionLifetime' => 1800, 'secure' => null, 'sameSite' => null, 'trustedProxies' => [...]])`: `secure` null = HTTPS or `X-Forwarded-Proto: https` from a trusted proxy (use `request.trusted_proxies`); `sameSite` null = `session.cookie_samesite`, else `Lax`. Also `sessionName`, `rotationChance` (0-100), `rotationGraceSeconds`, `replacedIdTtl` and `keys` (`name => value`); null keeps the sessionadmin default. Wrong types throw `InvalidArgumentException`. Needs sessionadmin ^3.0.5.
 
 On readonly routes the lock is released **before the route middlewares and the controller**, so parallel requests are no longer serialized. Writes to `$_SESSION` made after the release are lost (logged when debug is on); use `write()`. `createUserSession()` and `terminate()` reopen the session by themselves. The default mode is `session.default_mode = 'write'`. Recommended: `session.use_strict_mode=1`. Each request sends exactly one session cookie, with `HttpOnly` (needs `seba1rx/sessionadmin` ^3.0.2, where `createUserSession()` throws `SessionAdminException` if the id can not be replaced, and random id rotation is off).
 
@@ -153,7 +153,7 @@ On readonly routes the lock is released **before the route middlewares and the c
 
 ## Server-to-server, queues and tooling
 
-- **Route middlewares** (`RouteMiddlewareBlueprint::handle(Request, Closure $next): mixed`): `ApiToken` (`token`), `HmacSignature` (`hmac`, secret resolved per request), `RateLimit` (`throttle:60,60`), `IpAllowlist` (`ip:10.0.0.0/8`), `Idempotent` (`idempotent:Idempotency-Key`), `VerifyCsrfToken` (`csrf`), `RequireCredentialVersion`, `Tenancy\ResolveTenant`. `RateLimit` keys by `Request::clientIp()`. Register more aliases with `Pipeline::alias()`; `Pipeline::resetAliases()` restores the defaults.
+- **Route middlewares** (`RouteMiddlewareBlueprint::handle(Request, Closure $next): mixed`): `ApiToken` (`token`), `HmacSignature` (`hmac`, secret resolved per request), `RateLimit` (`throttle:60,60`), `IpAllowlist` (`ip:10.0.0.0/8`), `Idempotent` (`idempotent:Idempotency-Key`), `VerifyCsrfToken` (`csrf`), `RequireCredentialVersion` (`credentials:Class::method`), `Tenancy\ResolveTenant`. `RateLimit` keys by `Request::clientIp()`. Register more aliases with `Pipeline::alias()`; `Pipeline::resetAliases()` restores the defaults.
 - **Queues:**
   - Jobs extend `Queue\Job` (`$tries`, `$timeout`, `$queue`, `backoff()`, `uniqueKey()`, `failed()`) and are pushed with `Queue::push()`.
   - Drivers: `DatabaseQueue` (`FOR UPDATE SKIP LOCKED`) and `MemoryQueue`. In tests, `Queue::fake()` and `Queue::pushed()`.
@@ -175,7 +175,7 @@ On readonly routes the lock is released **before the route middlewares and the c
 - **Security:** `Security\Crypt` (AES-256-GCM; `APP_KEY=kid:base64:...`, older keys in `APP_KEYS_OLD`). Eloquent casts `Casts\Encrypted` and `EncryptedArray`, the `HidesEncryptedAttributes` trait, and `Redactor` to mask secrets.
 - **Config and logs:** `Config\Env::load($dir, required: [...])` has opt-in required variables; without `APP_ENV`, `Env::environment()` returns `production`. `Config::load()` and `Config::cache()`. Logging: `Logging\Log::channel()` (`JsonLogger`, one JSON line per entry), `LogContext` (adds `request_id` and the tenant), `AuditLog`.
 - **Health:** `/health` and `/ready` are added unless the app defines those paths. Add readiness checks with `Health::check('name', fn () => true|string)`; return `Health::skipped('reason')` when there is nothing to check (passes, `"skipped": true`). An exception answers `check failed` and is logged (`/ready` is public). The default `database` check is skipped without Eloquent.
-- **Testing:** the `Testing\InteractsWithHttp` trait gives `http()`, `json()`, `signed()` and `assertTenantScoped()`. Errors use the JSON format of 1.1 unless `$negotiateErrorFormat = true`. Also `TestResponse` and `InteractsWithDatabase::migrateFresh()`.
+- **Testing:** the `Testing\InteractsWithHttp` trait gives `http()`, `throughApp()`, `json()`, `signed()` and `assertTenantScoped()`. `http()` calls the router directly (middlewares, validators, controller); its errors use the JSON format of 1.1 unless `$negotiateErrorFormat = true`. `throughApp()` goes through `App::handle()` like a web request: SPA navigation/async split, `request.csrf`, `readOnlySession()`, `noStore()`, `Commands::header()`, `onResponse()` hooks and production errors; it needs a booted app. `TestResponse`: `assertStatus()`, `assertSuccessful()`, `assertJson()`, `assertJsonPath()`, `assertHeader()`, `assertHeaderContains()`, `header()`, `json()`, `body()`. Also `InteractsWithDatabase::migrateFresh()`.
 - **Paths:** use `Support\Paths::base()`, `config()`, `storage()` and `appDir()` (the directory of the app's `App\` namespace, from its composer.json; `make:*` and `tenancy:audit` use it). The app root comes from `APP_ROOT`, then the parent of `DOCUMENT_ROOT`, then the current directory. Never reach app files with `__DIR__`, because this package lives in `vendor/`.
 
 ---
@@ -236,7 +236,7 @@ Rules for interfaces in PHP 8.4: methods are always `public`, and properties onl
 - **`Piston::$globals`** must stay `private array $globals = []`.
 - **Old `engeen.js` copies** in an app's `public/` still work. Copy the new one to get `Engeen.request.onError(status, data)`, which shows a dialog for responses that are not 2xx or not JSON.
 - **jQuery clients:** SPA errors now come with their real 4xx/5xx status, so `.fail()` runs instead of `.done()`.
-- **Known issues (pending):** `dialog` timer callbacks are rejected by `validateCommands()` (CHANGELOG 1.2.0, Known issues).
+- **Client scripts loaded twice** (a document rendered by `echo` that includes them): `engeen.js` and the drivers are declared as `var X = globalThis.X ?? {...}`, so running them again keeps the first object and its driver. Their unit tests are in `tests/js` (`node --test tests/js`, also run by PHPUnit).
 
 ---
 

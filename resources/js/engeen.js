@@ -12,8 +12,11 @@
  * X-Requested-With: fetch, which the backend detects as RequestType::Fetch.
  *
  * Optional global: set DEBUG_FRONTEND = true to enable verbose console output.
+ *
+ * Running this script again (a document rendered by the echo command that includes it)
+ * keeps the first Engeen, with its driver and state.
  */
-const Engeen = {
+var Engeen = globalThis.Engeen ?? {
 
     _dialogDriver: null,
 
@@ -219,7 +222,7 @@ const Engeen = {
      */
     hasCommands: (obj) => {
         if (obj === null || typeof obj !== 'object' || Array.isArray(obj)) return false;
-        return ['html', 'script', 'console_log', 'log', 'dialog', 'toast', 'assignValue', 'includeScript', 'includeCss']
+        return ['echo', 'html', 'script', 'console_log', 'log', 'dialog', 'toast', 'assignValue', 'includeScript', 'includeCss']
             .some((key) => typeof obj[key] !== 'undefined');
     },
 
@@ -292,6 +295,15 @@ const Engeen = {
         if (d) Engeen.console.debug('handling response', Engeen.redact(response));
 
         let commands = 0;
+
+        // echo — a whole HTML document (Commands::echo()) replaces the page; the other
+        // commands of the response then apply to it
+        if (typeof response.echo === 'string') {
+            commands++;
+            if (d) Engeen.console.debug('echo → document');
+            Engeen.terminateDialog();   // the dialog lives in the body that is replaced
+            await Engeen.renderDocument(response.echo);
+        }
 
         if (Array.isArray(response.includeCss) || Array.isArray(response.includeScript)) {
             commands++;
@@ -411,6 +423,88 @@ const Engeen = {
         if (commands === 0) Engeen.console.warning('No response commands were processed');
 
         Engeen.terminateDialog(response);
+    },
+
+    /**
+     * Replace the page with a full HTML document and run its scripts (the echo command).
+     *
+     * The head gets the document's metas (CSRF token), title and stylesheets; the page's own
+     * <style> elements stay (libraries such as SweetAlert2 inject theirs there), those of an
+     * earlier echo are replaced. Then the
+     * body is replaced and the document's scripts run in order, head first, each external
+     * one waiting for the previous to load. Scripts already on the page are not loaded again.
+     *
+     * @param {string} html a whole HTML document
+     * @returns {Promise<void>} resolves when the scripts ran
+     */
+    renderDocument: async (html) => {
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        const loaded = new Set([...document.scripts].map((s) => s.src).filter(Boolean));
+
+        Engeen._copyAttributes(doc.documentElement, document.documentElement, ['style']);
+        Engeen._copyAttributes(doc.body, document.body);
+
+        const headScripts = [...doc.head.querySelectorAll('script')];
+        headScripts.forEach((s) => s.remove());
+        // stylesheets added by includeCss go too: forget them, so a later includeCss loads them again
+        // (_loadedAssets keeps the URL as includeCss gave it: relative or absolute)
+        document.head.querySelectorAll('link[href]').forEach((link) => {
+            Engeen._loadedAssets.delete(link.getAttribute('href'));
+            Engeen._loadedAssets.delete(link.href);
+        });
+        // the <style> of an earlier echo go as well (not those injected by libraries)
+        document.head.querySelectorAll('meta, title, link, base, style[data-engeen-echo]').forEach((n) => n.remove());
+        document.head.append(...[...doc.head.childNodes].map((n) => {
+            const node = document.importNode(n, true);
+            if (node.nodeName === 'STYLE') node.setAttribute('data-engeen-echo', '');
+            return node;
+        }));
+        document.title = doc.title;
+
+        const bodyScripts = [...doc.body.querySelectorAll('script')];
+        bodyScripts.forEach((s) => s.remove());
+        document.body.replaceChildren(...[...doc.body.childNodes].map((n) => document.importNode(n, true)));
+
+        for (const script of [...headScripts, ...bodyScripts]) {
+            const src = script.getAttribute('src');
+            if (src !== null) {
+                const url = new URL(src, location.href).href;
+                // includeScript scripts were in the replaced body: _loadedAssets remembers them
+                if (loaded.has(url) || Engeen._loadedAssets.has(url) || Engeen._loadedAssets.has(src)) continue;
+            }
+            await Engeen._runScript(script, src !== null ? document.head : document.body);
+        }
+    },
+
+    /**
+     * Run a parsed <script> (a parsed or imported script never runs on its own).
+     * @param {HTMLScriptElement} source
+     * @param {HTMLElement} parent where the new script element goes
+     * @returns {Promise<void>} resolves when it ran (or failed to load)
+     */
+    _runScript: (source, parent) => new Promise((resolve) => {
+        const script = document.createElement('script');
+        [...source.attributes].forEach((a) => script.setAttribute(a.name, a.value));
+        if (source.hasAttribute('src')) {
+            script.onload = () => resolve();
+            script.onerror = () => { Engeen.console.error('Could not load ' + script.src); resolve(); };
+            parent.append(script);
+        } else {
+            script.textContent = source.textContent;
+            parent.append(script);   // inline: runs on insertion
+            resolve();
+        }
+    }),
+
+    /**
+     * Copy the attributes of an element over another one's.
+     * @param {Element} from
+     * @param {Element} to
+     * @param {string[]} keep attributes of `to` that stay
+     */
+    _copyAttributes: (from, to, keep = []) => {
+        [...to.attributes].filter((a) => !keep.includes(a.name)).forEach((a) => to.removeAttribute(a.name));
+        [...from.attributes].forEach((a) => to.setAttribute(a.name, a.value));
     },
 
     /**
