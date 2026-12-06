@@ -2,6 +2,11 @@
 
 Checklists for apps that consume `seba1rx/exhaust`. Details of each change are in [CHANGELOG.md](CHANGELOG.md).
 
+## 1.4.0 → 1.4.1
+
+- [ ] `composer update seba1rx/exhaust phpmailer/phpmailer`: PHPMailer 7.4.1 is installed (6.x has open security advisories and no fix).
+- [ ] Code that reads `getReplyToAddresses()` of the PHPMailer object: in 7.x it is a list of `[address, name]` pairs, not a map keyed by address.
+
 ## 1.3.3 → 1.4.0
 
 - [ ] `composer update seba1rx/exhaust` and republish the assets (`engeen.js` and the drivers) into `public/`.

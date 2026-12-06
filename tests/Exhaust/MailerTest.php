@@ -69,7 +69,13 @@ final class MailerTest extends TestCase
         $this->assertSame('System', $mailer->mailerObject->FromName);
         $this->assertSame([['alice@example.com', 'Alice']], $mailer->mailerObject->getToAddresses());
         $this->assertSame([['Alice', 'alice@example.com']], $mailer->destinations);
-        $this->assertArrayHasKey('support@example.com', $mailer->mailerObject->getReplyToAddresses());
+        // phpmailer 6.x devuelve un mapa por direccion; 7.x una lista de pares [direccion, nombre].
+        $replyTo = $mailer->mailerObject->getReplyToAddresses();
+        $this->assertContains('support@example.com', array_map(
+            static fn ($key, $value): string => is_array($value) ? (string) $value[0] : (string) $key,
+            array_keys($replyTo),
+            $replyTo,
+        ));
         $this->assertSame([['cc@example.com', '']], $mailer->mailerObject->getCcAddresses());
         $this->assertSame([['bcc@example.com', '']], $mailer->mailerObject->getBccAddresses());
         $this->assertTrue($mailer->isSentToCopy);

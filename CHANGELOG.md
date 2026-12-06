@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.4.1 (2026-12-06)
+
+Security maintenance: the mailer dependency can move to the fixed PHPMailer 7.4.
+
+### Changed — check when upgrading
+
+- **`phpmailer/phpmailer` is now `^6.12 || ^7.4`** (it was `^6.0`). Every 6.x release is affected by the advisories published on 2026-12-04 (header injection through `Priority`, `type` and the DKIM properties, STARTTLS buffer, IDN address injection, attachment name escaping, `html2text()` ReDoS); the fixes ship only in 7.4.0, and Composer refused to install the package with 6.x. Run `composer update seba1rx/exhaust phpmailer/phpmailer`. `MailerWrapper` is unchanged.
+- In PHPMailer 7.x `getReplyToAddresses()` returns a list of `[address, name]` pairs, not a map keyed by address. Code that reads `$mailer->mailerObject->getReplyToAddresses()` directly must handle both shapes.
 ## 1.4.0 (2026-12-03)
 
 Tests that go through the whole app, the `echo` command in `engeen.js`, dialogs with a timer that close by themselves, and more session options.
