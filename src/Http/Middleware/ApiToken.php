@@ -18,6 +18,9 @@ use Exhaust\Request\Request;
  *
  *   new ApiToken(['token-a', 'token-b'])
  *   new ApiToken(fn (string $token, Request $r) => ApiClient::findByToken($token))
+ *
+ * Mark the parameter that receives the token in your resolver with #[\SensitiveParameter]:
+ * PHP then hides it in stack traces.
  */
 class ApiToken implements RouteMiddlewareBlueprint
 {

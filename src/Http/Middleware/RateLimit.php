@@ -33,7 +33,7 @@ class RateLimit implements RouteMiddlewareBlueprint
     public function __construct(
         private readonly int $maxAttempts = 60,
         private readonly int $decaySeconds = 60,
-        private readonly ?\Closure $key = null,
+        private readonly \Closure|string|null $key = null,
         private readonly ?CacheBlueprint $store = null,
     ) {
     }
@@ -46,9 +46,11 @@ class RateLimit implements RouteMiddlewareBlueprint
     public function handle(Request $request, \Closure $next): mixed
     {
         $store = $this->store ?? Cache::store();
-        $bucket = $this->key ? ($this->key)($request) : null;
+        // a string third argument names the budget: 'throttle:60,60,burst'
+        $bucket = $this->key instanceof \Closure ? ($this->key)($request) : null;
+        $name = is_string($this->key) && $this->key !== '' ? $this->key . ':' : '';
         $bucket = $bucket ?? ClientIp::bucket(ClientIp::of($request));
-        $cacheKey = 'ratelimit:' . ($request->route['name'] ?? $request->uri->path) . ':' . $bucket;
+        $cacheKey = 'ratelimit:' . $name . ($request->route['name'] ?? $request->uri->path) . ':' . $bucket;
 
         $hits = $store->increment($cacheKey, 1, $this->decaySeconds);
         $remaining = max(0, $this->maxAttempts - $hits);

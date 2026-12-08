@@ -50,6 +50,9 @@ final class HttpClient
     /** @var array<int, int> statuses that trigger a retry */
     private array $retryStatuses = self::RETRY_STATUSES;
 
+    /** Replaces the status list when set (see retryWhen()) */
+    private ?\Closure $retryDecision = null;
+
     /** @var bool send array bodies form-encoded instead of JSON */
     private bool $asForm = false;
 
@@ -161,6 +164,25 @@ final class HttpClient
         $clone->retryDelayMs = max(0, $delayMs);
         $clone->retryStatuses = $statuses;
         $clone->maxRetryDelayMs = $maxDelayMs;
+        return $clone;
+    }
+
+    /**
+     * Decides each retry with the whole outcome instead of the status list, e.g. to give up on an
+     * error the server answers with 500 every time, or to retry a POST only when nothing was sent:
+     *
+     *   ->retry(3)->retryWhen(fn (?HttpResponse $r, ?ConnectionException $e) => $e !== null && !$e->requestMayHaveBeenSent())
+     *
+     * retry() still sets how many retries there are and the delays.
+     *
+     * @param callable(?HttpResponse, ?ConnectionException, int): bool $decide receives the response or
+     *                 the connection error, and the number of the attempt that just ended (from 1)
+     * @return static
+     */
+    public function retryWhen(callable $decide): static
+    {
+        $clone = clone $this;
+        $clone->retryDecision = \Closure::fromCallable($decide);
         return $clone;
     }
 
@@ -302,7 +324,7 @@ final class HttpClient
                 $response = $this->transport->send($method, $fullUrl, $headers, $body, $this->timeout, $this->connectTimeout);
             } catch (ConnectionException $e) {
                 $this->log($method, $fullUrl, $headers, $body, null, $start, $attempt, $e->getMessage());
-                if ($attempt > $this->retries) {
+                if ($attempt > $this->retries || ($this->retryDecision !== null && !($this->retryDecision)(null, $e, $attempt))) {
                     throw $e;
                 }
                 ($this->sleeper)($this->backoffMs($attempt, null));
@@ -317,7 +339,13 @@ final class HttpClient
                 continue;
             }
 
-            if ($attempt > $this->retries || !in_array($response->status(), $this->retryStatuses, true)) {
+            if ($attempt > $this->retries) {
+                return $response;
+            }
+            $again = $this->retryDecision !== null
+                ? ($this->retryDecision)($response, null, $attempt)
+                : in_array($response->status(), $this->retryStatuses, true);
+            if (!$again) {
                 return $response;
             }
             ($this->sleeper)($this->backoffMs($attempt, $response));

@@ -637,9 +637,24 @@ final class App extends Singleton implements \JsonSerializable
     {
         return $this->isHeadless()
             || ($route !== null && $this->request->isApiRoute())
+            // nothing under an API prefix gets the SPA shell or commands for an unknown path
+            || ($route === null && $this->request->isApiPath())
             // nothing to render for a webhook/JSON client hitting an unknown path: answer 404/405
             || ($route === null && $this->request->isNavigation()
                 && (!in_array($this->request->getRequestMethod(), ['GET', 'HEAD'], true) || $this->request->wantsJson()));
+    }
+
+    /**
+     * Tells whether the bootstrap starts the PHP session for a request: not under request.api_prefixes,
+     * so an API client is not handed a session cookie
+     *
+     * @param Request $request
+     *
+     * @return bool
+     */
+    public static function usesSession(Request $request): bool
+    {
+        return !$request->isApiPath();
     }
 
     /**
@@ -740,7 +755,7 @@ final class App extends Singleton implements \JsonSerializable
      */
     private function applySessionMode(?array $route): void
     {
-        if ($this->sessionManager instanceof ReleasableSessionBlueprint && $this->sessionModeFor($route) === 'readonly') {
+        if (self::usesSession($this->request) && $this->sessionManager instanceof ReleasableSessionBlueprint && $this->sessionModeFor($route) === 'readonly') {
             $this->sessionManager->release();
         }
     }

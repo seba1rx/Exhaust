@@ -48,6 +48,8 @@ $r->group(['prefix' => 'webhooks', 'type' => 'api', 'middleware' => ['throttle:1
 });
 $r->get('/reports', [Reports::class, 'index'])->readOnlySession();                  // releases the session lock
 ```
+- **API paths:** `request.api_prefixes` (`['/api/']`): no session, JSON errors (404/405 too). A custom bootstrap calls `activateSession()` only if `App::usesSession($app->request)`. Split paths with `Request::pathSegments()`, never `parse_url()`.
+- **Middleware arguments:** `'alias:a,b'` → `new Class('a', 'b')`. Register aliases with `Pipeline::alias()` in the bootstrap; `route:check` builds every middleware.
 - **Methods:** `get`, `post`, `put`, `patch` and `delete`; the old `register*Route` names still work.
 - **Route types:** `->api()` (JSON errors), `->raw()` (text errors) and `->type()`.
 - **Middlewares:** `->middleware()` runs route middlewares through `Http\Pipeline`. `->middlewares()` is the legacy form, run by the app's base Controller; when one of those sets `terminate_session`, the commands it queued (dialog, redirect) are sent.
@@ -95,6 +97,8 @@ Never build an error response by hand: throw an `HttpException` (`$status`, `$me
 - `UnprocessableEntityHttpException` (422)
 - `TooManyRequestsHttpException` (429)
 - `ServiceUnavailableHttpException` (503)
+
+`->withErrorCode('plan_limit')` adds `error_code` to JSON and Commands bodies (`code` is the status). A database message is logged through `SafeMessage::message($e)` (no bound values); traces through `Exceptions\Trace::of($e)` (no arguments).
 
 `Exceptions\ErrorResponder` (static) is the single place errors go through. It asks `Http\ContentNegotiator::for($request)` for a `ResponseFormat`:
 - `raw` route without a JSON `Accept` → `Text`
@@ -153,7 +157,7 @@ On readonly routes the lock is released **before the route middlewares and the c
 
 ## Server-to-server, queues and tooling
 
-- **Route middlewares** (`RouteMiddlewareBlueprint::handle(Request, Closure $next): mixed`): `ApiToken` (`token`), `HmacSignature` (`hmac`, secret resolved per request), `RateLimit` (`throttle:60,60`), `IpAllowlist` (`ip:10.0.0.0/8`), `Idempotent` (`idempotent:Idempotency-Key`), `VerifyCsrfToken` (`csrf`), `RequireCredentialVersion` (`credentials:Class::method`), `Tenancy\ResolveTenant`. `RateLimit` keys by `Request::clientIp()`. Register more aliases with `Pipeline::alias()`; `Pipeline::resetAliases()` restores the defaults.
+- **Route middlewares** (`RouteMiddlewareBlueprint::handle(Request, Closure $next): mixed`): `ApiToken` (`token`), `HmacSignature` (`hmac`, secret resolved per request), `RateLimit` (`throttle:60,60`), `IpAllowlist` (`ip:10.0.0.0/8`), `Idempotent` (`idempotent:Idempotency-Key`, 200 to duplicates), `IdempotentReplay` (`idempotent-replay:Idempotency-Key[,ttl,pendingTtl]`: replays the first response, 409 in progress, 422 on another body), `VerifyCsrfToken` (`csrf`), `RequireCredentialVersion` (`credentials:Class::method`), `Tenancy\ResolveTenant`. `RateLimit` keys by `Request::clientIp()`; a third argument names a separate budget. Idempotency keys include the tenant (`Idempotency::scope()`): list `Idempotent`/`IdempotentReplay` AFTER `ResolveTenant`, or companies share keys and responses. Register more aliases with `Pipeline::alias()`; `Pipeline::resetAliases()` restores the defaults.
 - **Queues:**
   - Jobs extend `Queue\Job` (`$tries`, `$timeout`, `$queue`, `backoff()`, `uniqueKey()`, `failed()`) and are pushed with `Queue::push()`.
   - Drivers: `DatabaseQueue` (`FOR UPDATE SKIP LOCKED`) and `MemoryQueue`. In tests, `Queue::fake()` and `Queue::pushed()`.
@@ -168,12 +172,13 @@ On readonly routes the lock is released **before the route middlewares and the c
   - `config:cache|clear`, `tenancy:audit`
 
   Turn off built-in commands with `Kernel::disable('migrate*', ...)` or `'disable' => [...]` in `config/console.php`. A command registered with the same name replaces the built-in one.
-- **Migrations:** extend `DB\Migrations\Migration` and use `$this->schema()`. They run on Illuminate's Migrator.
+- **Migrations:** extend `DB\Migrations\Migration` and use `$this->schema()`. They run on Illuminate's Migrator. Triggers on MySQL with binlog need `log_bin_trust_function_creators=1` or `SUPER` (error 1419).
+- **Commands helpers:** `$this->secret('Password')` (hidden input); `Support\Process::run([...], input:, timeout:, maxOutput:, channels: [3 => $secret])` → `ProcessResult` (`ok()`, `stdout`, `stderr`, `exitCode`, `timedOut`, `truncated`).
 - **Scheduler:** `Scheduling\Schedule`, with cron expressions, `everyMinutes()`, `dailyAt()`, `timezone()`, `when()` and `withoutOverlapping()`.
-- **HTTP client:** `Http\Client\Http::client()->baseUrl()->withOAuth(new ClientCredentials(...))->retry(3, 500)`. It honors `Retry-After` and redacts secrets in its logs. In tests, `Http::fake()`. Platform adapters can be registered in a `Support\DriverManager`.
+- **HTTP client:** `Http\Client\Http::client()->baseUrl()->withOAuth(new ClientCredentials(...))->retry(3, 500)`. It honors `Retry-After` and redacts secrets in its logs (JSON, form and XML). `retryWhen(fn (?HttpResponse, ?ConnectionException, int $attempt): bool)` decides retries; `ConnectionException::requestMayHaveBeenSent()` is false when nothing left. In tests, `Http::fake()`. Platform adapters can be registered in a `Support\DriverManager`.
 - **Multitenancy:** see the section below.
 - **Security:** `Security\Crypt` (AES-256-GCM; `APP_KEY=kid:base64:...`, older keys in `APP_KEYS_OLD`). Eloquent casts `Casts\Encrypted` and `EncryptedArray`, the `HidesEncryptedAttributes` trait, and `Redactor` to mask secrets.
-- **Config and logs:** `Config\Env::load($dir, required: [...])` has opt-in required variables; without `APP_ENV`, `Env::environment()` returns `production`. `Config::load()` and `Config::cache()`. Logging: `Logging\Log::channel()` (`JsonLogger`, one JSON line per entry), `LogContext` (adds `request_id` and the tenant), `AuditLog`.
+- **Config and logs:** `Config\Env::load($dir, required: [...])` has opt-in required variables; without `APP_ENV`, `Env::environment()` returns `production`. `Config::load()` and `Config::cache()`. Logging: `Logging\Log::channel()` (`JsonLogger`, one JSON line per entry), `LogContext` (adds `request_id` and the tenant), `AuditLog` (`immutable(['admin.'])` refuses `update()` of those types).
 - **Health:** `/health` and `/ready` are added unless the app defines those paths. Add readiness checks with `Health::check('name', fn () => true|string)`; return `Health::skipped('reason')` when there is nothing to check (passes, `"skipped": true`). An exception answers `check failed` and is logged (`/ready` is public). The default `database` check is skipped without Eloquent.
 - **Testing:** the `Testing\InteractsWithHttp` trait gives `http()`, `throughApp()`, `json()`, `signed()` and `assertTenantScoped()`. `http()` calls the router directly (middlewares, validators, controller); its errors use the JSON format of 1.1 unless `$negotiateErrorFormat = true`. `throughApp()` goes through `App::handle()` like a web request: SPA navigation/async split, `request.csrf`, `readOnlySession()`, `noStore()`, `Commands::header()`, `onResponse()` hooks and production errors; it needs a booted app. `TestResponse`: `assertStatus()`, `assertSuccessful()`, `assertJson()`, `assertJsonPath()`, `assertHeader()`, `assertHeaderContains()`, `header()`, `json()`, `body()`. Also `InteractsWithDatabase::migrateFresh()`.
 - **Paths:** use `Support\Paths::base()`, `config()`, `storage()` and `appDir()` (the directory of the app's `App\` namespace, from its composer.json; `make:*` and `tenancy:audit` use it). The app root comes from `APP_ROOT`, then the parent of `DOCUMENT_ROOT`, then the current directory. Never reach app files with `__DIR__`, because this package lives in `vendor/`.
@@ -182,7 +187,7 @@ On readonly routes the lock is released **before the route middlewares and the c
 
 ## Multitenancy
 
-`Tenancy\Tenant::set()`/`id()`/`require()`/`run($id, fn)`; the `ResolveTenant` middleware sets it from the session. Never take the tenant from the payload or the URL. Jobs capture it when pushed and the worker restores it.
+`Tenancy\Tenant::set()`/`id()`/`require()`/`run($id, fn)`; the `ResolveTenant` middleware sets it from the session. Never take the tenant from the payload or the URL. Jobs capture it when pushed and the worker restores it. `Tenant::onChange(fn ($new, $previous))` is told every change.
 
 **Tables with the tenant column:** `use BelongsToTenant;` (`const TENANT_COLUMN`, default `empresa_id`).
 - Reads are scoped (`WHERE table.empresa_id = ?`); with no tenant set the query **throws**, it never returns every company.
@@ -220,7 +225,7 @@ Not covered: reads through `toBase()`/`getQuery()`, raw SQL and `DB::table()`. C
 | `TemplateBlueprint` | `TwigFacade`, `PistonFacade`, `SmartyFacade`, `BladeFacade`, `PlatesFacade` |
 | `CacheBlueprint` | `FileCache`, `ArrayCache` |
 | `QueueBlueprint` | `DatabaseQueue`, `MemoryQueue` |
-| `IdempotencyBlueprint` | `CacheIdempotencyStore`, `DatabaseIdempotencyStore` |
+| `IdempotencyBlueprint`, `ReplayableIdempotencyBlueprint` | `CacheIdempotencyStore`, `DatabaseIdempotencyStore` |
 | `ResponseBlueprint` | implemented by the app's own response class, not by `Commands`, which is static |
 | `MailerBlueprint` | none: `MailerWrapper` intentionally diverges |
 | `PdfBlueprint` | reserved |
@@ -231,10 +236,11 @@ Rules for interfaces in PHP 8.4: methods are always `public`, and properties onl
 
 ## Known gotchas
 
-- **Static state** must be restored in `tearDown()` of tests: `Commands::reset()`, `ErrorResponder::reset()`, `Pipeline::resetAliases()`, `Queue::use(null)`, `Http::useTransport(null)`, `Cache::use(null)`, `Idempotency::use(null)`, `Tenant::clear()`, `LogContext::clear()`, `Paths::setBase(null)`, `Health::reset()`, `Crypt::reset()`.
+- **Static state** must be restored in `tearDown()` of tests: `Commands::reset()`, `ErrorResponder::reset()`, `Pipeline::resetAliases()`, `Queue::use(null)`, `Http::useTransport(null)`, `Cache::use(null)`, `Idempotency::use(null)`, `Tenant::clear()`, `Tenant::forgetListeners()`, `AuditLog::reset()`, `LogContext::clear()`, `Paths::setBase(null)`, `Health::reset()`, `Crypt::reset()`.
 - **Without `declare(strict_types=1)` on purpose:** `Routing/Router.php` and `Http/Pipeline.php`, so that a path param `"5"` can reach an `int` parameter. `App.php` and `Commands.php` do not have it either (pending).
 - **`Piston::$globals`** must stay `private array $globals = []`.
 - **Old `engeen.js` copies** in an app's `public/` still work. Copy the new one to get `Engeen.request.onError(status, data)`, which shows a dialog for responses that are not 2xx or not JSON.
+- **Twig `strict_variables` + Eloquent:** a `null` column is not defined for Twig (500, *Call to undefined method*). Pass `->toArray()` to views.
 - **jQuery clients:** SPA errors now come with their real 4xx/5xx status, so `.fail()` runs instead of `.done()`.
 - **Client scripts loaded twice** (a document rendered by `echo` that includes them): `engeen.js` and the drivers are declared as `var X = globalThis.X ?? {...}`, so running them again keeps the first object and its driver. Their unit tests are in `tests/js` (`node --test tests/js`, also run by PHPUnit).
 
@@ -268,7 +274,7 @@ src/
 ├── Scheduling/              Schedule, Event, CronExpression
 ├── Security/                Crypt, Casts/, Redactor, HidesEncryptedAttributes, Password, LoginThrottle, Csrf, CredentialVersion
 ├── Session/                 ExhaustSessionAdmin, SessionReopenException
-├── Support/                 Paths (base, config, storage, appDir), DriverManager
+├── Support/                 Paths (base, config, storage, appDir), DriverManager, Process, ProcessResult
 ├── Tenancy/                 Tenant, BelongsToTenant, TenantScope, TenantQueryBuilder, ScopedViaParent, ViaParentScope, ChildQueryBuilder, ParentScopedBelongsToMany, TenantSchema, ResolveTenant
 ├── Testing/                 InteractsWithHttp, TestResponse, InteractsWithDatabase
 ├── TemplateEngine/Piston.php

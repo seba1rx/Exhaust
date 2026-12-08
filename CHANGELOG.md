@@ -1,5 +1,48 @@
 # Changelog
 
+## 1.5.0 (2026-12-08)
+
+API paths without a session, idempotency that replays the first response, and secrets kept out of logs.
+
+### Security
+
+- **Idempotency keys carry the current tenant.** Two companies that sent the same `Idempotency-Key` to a route shared it: the second one was answered as a duplicate and its operation did not run.
+- **Logged traces have no argument values** (`Exceptions\Trace`): a token or password passed to a function could reach the log with `exception.show_trace`.
+- **Database errors are logged without the bound values** by `JsonLogger`, the queue worker, `failed_jobs.exception` and `/ready` (`SafeMessage::message()`).
+- **`Redactor::redactBody()` masks XML bodies** (SOAP tokens went to the HTTP client log as they were).
+- **The worker restores the log context after each job** and tags its lines with the job's tenant: what one job added was written on the next company's lines.
+- `X-Request-Id` is no longer accepted with a trailing line break.
+
+### Added
+
+- **`request.api_prefixes`** (e.g. `['/api/']`): no PHP session under those paths, and their errors, 404 and 405 included, are JSON for any client. New `Request::pathSegments()` (the router's own splitting), `Request::isApiPath()` and `App::usesSession()`.
+- **`IdempotentReplay` middleware** (`idempotent-replay:Idempotency-Key`): a retry gets the response of the first attempt (`Idempotent-Replayed: true`), 409 while it runs, 422 when the key comes with another request. New `Contracts\ReplayableIdempotencyBlueprint`, implemented by both stores, and `Idempotency::scope()`.
+- **Machine error codes:** `HttpException::withErrorCode()` and `Response::error(errorCode:)` add `error_code` to JSON and Commands answers.
+- **`Tenant::onChange(fn ($new, $previous) => ...)`**, e.g. to give the database session the tenant for row level security.
+- **`HttpClient::retryWhen()`** decides each retry with the response or the error, and **`ConnectionException::requestMayHaveBeenSent()`** tells a refused connection from a lost response.
+- **`RateLimit` budgets:** a name as third argument (`throttle:60,60,burst`) counts apart from other limiters.
+- **`AuditLog::immutable(['admin.'])`** and `AuditLog::reset()`.
+- **`Command::secret($question)`** reads a password without echo.
+- **`Support\Process::run()`**: an external program without a shell, with time and output limits, stdin and extra file descriptors.
+- **`DatabaseHandler::dsn()` / `timezoneStatement()`** and a `timezone` option of the database connection.
+- `LogContext::fields()` and `replace()`.
+- The dialog of an expired page (419) has a **Reload** button.
+
+### Fixed
+
+- `DatabaseHandler` could not connect to PostgreSQL: the DSN always carried `charset=utf8mb4`. The configured `charset` is now used, for MySQL and MariaDB only. Its class name is now spelled like its file (`DatabaseHandler`), so naming it first as in the file name or the class name works.
+- The `config/eloquent.php` stub did not pass `port`.
+- `AmbiguityDetector::segments()` had a return type that static analysers read as a list of arrays.
+
+### Changed — check when upgrading
+
+- `DatabaseHandler` connects with the configured `charset` (it was always `utf8mb4`): a `utf8` in the config now means utf8mb3.
+- With a tenant set, the keys of `Idempotent` change: keys claimed before the upgrade are not recognised.
+- `route:check` also fails when a route middleware can not be built (unknown alias, wrong arguments); `route:cache` warns.
+- `DatabaseIdempotencyStore` needs a `record` column for `IdempotentReplay`: `createTable()` adds it to an existing table.
+- `Redactor::redactBody()` changes bodies that start with `<`.
+- A failing migration with MySQL error 1419 throws a `RuntimeException` that explains the fix (the original is `getPrevious()`).
+
 ## 1.4.1 (2026-12-06)
 
 Security maintenance: the mailer dependency can move to the fixed PHPMailer 7.4.

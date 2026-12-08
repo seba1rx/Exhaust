@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Exhaust\Idempotency;
 
 use Exhaust\Contracts\CacheBlueprint;
-use Exhaust\Contracts\IdempotencyBlueprint;
+use Exhaust\Contracts\ReplayableIdempotencyBlueprint;
 
 /**
  * Idempotency keys kept in a cache store (atomic add()).
@@ -13,7 +13,7 @@ use Exhaust\Contracts\IdempotencyBlueprint;
  * Fine for one host; with several containers use DatabaseIdempotencyStore or
  * a shared cache, otherwise each host keeps its own keys.
  */
-class CacheIdempotencyStore implements IdempotencyBlueprint
+class CacheIdempotencyStore implements ReplayableIdempotencyBlueprint
 {
     /**
      * @param CacheBlueprint $cache
@@ -29,6 +29,23 @@ class CacheIdempotencyStore implements IdempotencyBlueprint
     public function claim(string $key, int $ttl): bool
     {
         return $this->cache->add($this->prefix . $key, time(), $ttl);
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function remember(string $key, array $record, int $ttl): void
+    {
+        $this->cache->set($this->prefix . $key, $record, $ttl);
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function recall(string $key): ?array
+    {
+        $record = $this->cache->get($this->prefix . $key);
+        return is_array($record) ? $record : null;
     }
 
     /**

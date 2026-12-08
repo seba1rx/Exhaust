@@ -2,6 +2,18 @@
 
 Checklists for apps that consume `seba1rx/exhaust`. Details of each change are in [CHANGELOG.md](CHANGELOG.md).
 
+## 1.4.1 → 1.5.0
+
+- [ ] `composer update seba1rx/exhaust`.
+- [ ] Check that the `charset` of your database environments is `utf8mb4`: `DatabaseHandler` uses it now.
+- [ ] Multitenant apps using `Idempotent`: keys now carry the tenant, so a redelivery of an event processed just before the deploy runs again. Deploy when no redelivery is pending, or make the operation tolerate it.
+- [ ] Run `php bin/engeen route:check`: it now fails on middlewares that can not be built. Aliases registered with `Pipeline::alias()` must be in `bootstrap.php`.
+- [ ] To use `IdempotentReplay` with the database store, call `DatabaseIdempotencyStore::createTable($this->schema())` from a new migration: it adds the `record` column.
+- [ ] Optional, API paths: add `'api_prefixes' => ['/api/']` to the `request` section and, in your own `bootstrap.php`, start the session only `if (Exhaust\App::usesSession($app->request))`. Remove workarounds that forced `Accept: application/json`.
+- [ ] In `config/eloquent.php` pass `port` and, if you want it, `timezone` (see `stubs/config/eloquent.php`). With `timezone` set, MySQL `TIMESTAMP` and PostgreSQL `timestamptz` values are read and written in that zone: leave it unset if existing data assumes the server's.
+- [ ] A custom error renderer or client that compares whole error bodies: `error_code` appears when an exception sets one.
+- [ ] Log parsers: stack traces have no argument values and database errors show `?` instead of the bound values.
+
 ## 1.4.0 → 1.4.1
 
 - [ ] `composer update seba1rx/exhaust phpmailer/phpmailer`: PHPMailer 7.4.1 is installed (6.x has open security advisories and no fix).

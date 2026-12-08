@@ -34,6 +34,38 @@ final class AuditLog
     private static string $table = 'audit_events';
 
     /**
+     * Type prefixes whose events can not be updated
+     * @var list<string>
+     */
+    private static array $immutable = [];
+
+    /**
+     * Declares event types that are written once: update() refuses them. It protects from the app's
+     * own code, not from SQL; for a tamper-proof log also deny UPDATE and DELETE in the database.
+     *
+     *   AuditLog::immutable(['admin.']);   // at bootstrap
+     *
+     * @param list<string> $prefixes type prefixes, e.g. 'admin.'
+     * @return void those events can only be recorded from now on
+     */
+    public static function immutable(array $prefixes): void
+    {
+        self::$immutable = array_values(array_unique([...self::$immutable, ...$prefixes]));
+    }
+
+    /**
+     * Restores the defaults (tests).
+     *
+     * @return void default connection and table, no immutable types
+     */
+    public static function reset(): void
+    {
+        self::$connection = null;
+        self::$table = 'audit_events';
+        self::$immutable = [];
+    }
+
+    /**
      * Sets the connection and/or table.
      *
      * @param ConnectionInterface|null $connection
@@ -108,9 +140,18 @@ final class AuditLog
      * @param string $status e.g. 'processed', 'failed'
      * @param array<mixed>|null $result details of the outcome
      * @return bool false when the event does not exist
+     * @throws \LogicException when the event's type is immutable
      */
     public static function update(int $id, string $status, ?array $result = null): bool
     {
+        if (self::$immutable !== []) {
+            $type = (string) self::db()->table(self::$table)->where('id', $id)->value('type');
+            foreach (self::$immutable as $prefix) {
+                if ($type !== '' && str_starts_with($type, $prefix)) {
+                    throw new \LogicException("Audit events of type '{$type}' can not be updated");
+                }
+            }
+        }
         $values = ['status' => $status, 'updated_at' => time()];
         if ($result !== null) {
             $values['result'] = json_encode($result, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);

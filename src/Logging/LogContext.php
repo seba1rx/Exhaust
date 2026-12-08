@@ -37,6 +37,27 @@ final class LogContext
     }
 
     /**
+     * The fields set with set(), without the derived ones (tenant): what to save and restore.
+     *
+     * @return array<string, mixed>
+     */
+    public static function fields(): array
+    {
+        return self::$fields;
+    }
+
+    /**
+     * Replaces the stored fields, e.g. with an earlier fields().
+     *
+     * @param array<string, mixed> $fields
+     * @return void only these fields remain
+     */
+    public static function replace(array $fields): void
+    {
+        self::$fields = $fields;
+    }
+
+    /**
      * Removes every shared field.
      *
      * @return void following entries only get the tenant

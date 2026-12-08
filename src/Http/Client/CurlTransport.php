@@ -48,7 +48,9 @@ final class CurlTransport implements Transport
         if ($result === false) {
             $error = curl_error($handle);
             $code = curl_errno($handle);
-            throw new ConnectionException("Request to {$url} failed: {$error}", $code);
+            $exception = new ConnectionException("Request to {$url} failed: {$error}", $code);
+            // no request bytes at all: it failed while resolving, connecting or in the TLS handshake
+            throw curl_getinfo($handle, CURLINFO_REQUEST_SIZE) === 0 ? $exception->withNothingSent() : $exception;
         }
 
         return new HttpResponse((int) curl_getinfo($handle, CURLINFO_RESPONSE_CODE), $responseHeaders, (string) $result);

@@ -6,6 +6,8 @@ namespace Exhaust\Idempotency;
 
 use Exhaust\Cache\Cache;
 use Exhaust\Contracts\IdempotencyBlueprint;
+use Exhaust\Request\Request;
+use Exhaust\Tenancy\Tenant;
 
 /**
  * Holds the default idempotency store and offers a run-once helper.
@@ -44,6 +46,24 @@ final class Idempotency
     public static function use(?IdempotencyBlueprint $store): void
     {
         self::$store = $store;
+    }
+
+    /**
+     * The store key of a client's key on a route: separate for each route and each tenant, and never
+     * longer than the database column (long ones are hashed).
+     *
+     * @param Request $request with its matched route
+     * @param string $key the key the client sent
+     * @return string
+     */
+    public static function scope(Request $request, string $key): string
+    {
+        $scoped = ($request->route['name'] ?? $request->uri->path) . ':' . $key;
+        if (Tenant::has()) {
+            $scoped = 'tenant:' . Tenant::id() . ':' . $scoped;
+        }
+
+        return strlen($scoped) <= 191 ? $scoped : 'sha256:' . hash('sha256', $scoped);
     }
 
     /**

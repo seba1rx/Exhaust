@@ -119,9 +119,12 @@ class Response
      * @return static
      * @throws \JsonException when the body can not be encoded
      */
-    public static function error(int $status, ?string $message = null, array $details = [], ?string $requestId = null, int $flags = 0): static
+    public static function error(int $status, ?string $message = null, array $details = [], ?string $requestId = null, int $flags = 0, ?string $errorCode = null): static
     {
         $body = ['error' => $message ?? HttpException::reason($status), 'code' => $status];
+        if ($errorCode !== null) {
+            $body['error_code'] = $errorCode;
+        }
         if ($requestId !== null) {
             $body['request_id'] = $requestId;
         }

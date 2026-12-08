@@ -11,7 +11,7 @@ use PDOException;
 use stdClass;
 use Exhaust\Tools\CastingTool;
 
-final class DataBaseHandler{
+final class DatabaseHandler{
 
     private $should_log_queries = false;
     private $add_debug = false;
@@ -61,7 +61,10 @@ final class DataBaseHandler{
             $this->settings->password = $environment_conf->password;
             $this->settings->database = $environment_conf->database;
 
-            $dsn = $this->settings->driver. ':host=' . $this->settings->host . ';dbname=' . $this->settings->database . ";charset=utf8mb4" . ';port=' . $this->settings->port;
+            $this->settings->charset = $environment_conf->charset ?? null;
+            $this->settings->timezone = $environment_conf->timezone ?? null;
+
+            $dsn = self::dsn($this->settings);
 
             if(is_null($link)){
                 try{
@@ -72,6 +75,11 @@ final class DataBaseHandler{
                     ];
 
                     $this->link = new PDO($dsn, $this->settings->user, $this->settings->password, $options);
+
+                    $timezone = self::timezoneStatement($this->settings);
+                    if ($timezone !== null) {
+                        $this->link->exec($timezone);
+                    }
 
                 } catch(PDOException $e) {
                     error_log("PDO E " . $e->getMessage());
@@ -89,6 +97,53 @@ final class DataBaseHandler{
             $this->respuesta['is_ok'] = false;
             $this->respuesta['msg'] = $e->getMessage();
         }
+    }
+
+    /**
+     * PDO DSN of a configured connection. Only MySQL and MariaDB take `charset` (utf8mb4 by default):
+     * libpq rejects it and the PostgreSQL connection fails
+     *
+     * @param object $settings driver, host, database and optionally port and charset
+     *
+     * @return string
+     */
+    public static function dsn(object $settings): string
+    {
+        $dsn = $settings->driver . ':host=' . $settings->host . ';dbname=' . $settings->database;
+        if (!empty($settings->port)) {
+            $dsn .= ';port=' . $settings->port;
+        }
+        if (in_array($settings->driver, ['mysql', 'mariadb'], true)) {
+            $dsn .= ';charset=' . ($settings->charset ?? 'utf8mb4');
+        }
+
+        return $dsn;
+    }
+
+    /**
+     * Statement that sets the time zone of a new connection, when one is configured
+     *
+     * @param object $settings driver and optionally timezone
+     *
+     * @return string|null null when there is nothing to run
+     *
+     * @throws \InvalidArgumentException if the time zone is not a zone name or an offset
+     */
+    public static function timezoneStatement(object $settings): ?string
+    {
+        $zone = $settings->timezone ?? null;
+        if ($zone === null || $zone === '') {
+            return null;
+        }
+        if (preg_match('~^[A-Za-z0-9_+\-/:]+$~D', $zone) !== 1) {
+            throw new \InvalidArgumentException("Invalid database time zone '{$zone}'");
+        }
+
+        return match ($settings->driver) {
+            'pgsql' => "SET TIME ZONE '{$zone}'",
+            'mysql', 'mariadb' => "SET time_zone = '{$zone}'",
+            default => null,
+        };
     }
 
     /**

@@ -112,7 +112,7 @@ Two routes are **ambiguous** when they have the same method, the same number of 
 The check costs a few milliseconds per request with hundreds of routes, so `App` only runs it in debug (`debug.backend`), or when `routing.check_ambiguity` is `true`. In production, check in CI and cache on deploy:
 
 ```bash
-php bin/engeen route:check    # table of ambiguous pairs, exit code 1 when there is any
+php bin/engeen route:check    # ambiguous pairs and middlewares that can not be built; exit code 1 when there are any
 php bin/engeen route:cache    # writes storage/cache/routes.php (fails, without a file, on ambiguity or closures)
 php bin/engeen route:clear
 php bin/engeen route:list     # works with ambiguous routes too; shows the session mode
@@ -942,10 +942,31 @@ Run by the router around the controller, they can short-circuit by returning a `
 | `RateLimit` | `throttle:60,60` | fixed window per IP or custom key, 429 + `Retry-After` |
 | `IpAllowlist` | `ip:10.0.0.0/8,1.2.3.4` | IPv4/IPv6 and CIDR |
 | `Idempotent` | `idempotent:Idempotency-Key` | answers 200 to repeated events without running the controller |
+| `IdempotentReplay` | `idempotent-replay:Idempotency-Key` | answers a retry with the first response |
 | `Tenancy\ResolveTenant` | | sets the current tenant |
 
 Legacy `->middlewares([...])` (short names run by the app's base Controller) keep working unchanged.
 
+**Arguments.** `'name:a,b'` passes the strings `a` and `b` to the constructor (they are converted to `int` when it asks for one). Your own middlewares work the same way once registered in `bootstrap.php`:
+
+```php
+Exhaust\Http\Pipeline::alias('can', App\Middlewares\RequirePermission::class);   // __construct(string $permission)
+$r->post('/users', [Users::class, 'store'])->middleware('can:users.create');
+```
+
+`route:check` builds every middleware, so a typo fails in CI instead of answering 500.
+
+**Idempotency.** `Idempotent` suits webhooks (the sender only needs a 200). `IdempotentReplay` suits an API whose client needs the result: it stores the status, body and content headers (never cookies) of the first attempt and replays them with `Idempotent-Replayed: true`; 409 `idempotency_in_progress` while it runs; 422 `idempotency_key_reused` when a header key comes with another method, path, query or body. A throw or a 5xx releases the key. Keys are per route and tenant, not per user or API client: clients must send unguessable keys (a UUID). Arguments: `idempotent-replay:Idempotency-Key,<ttl>,<pending ttl>`; an attempt killed half-way blocks its key for the pending ttl (by default the whole ttl). Keys of both middlewares are separate for each tenant, **as long as the tenant is set when they run**: in a multitenant route list them after `ResolveTenant`, otherwise two companies share keys, and `idempotent-replay` would answer one with the other's response.
+
+**Several limiters** on a route need different budgets: `throttle:600,60` (per IP) and a named one, `new RateLimit(60, 60, 'per-key')` or `throttle:60,60,per-key`.
+
+### API paths
+
+```php
+'request' => ['api_prefixes' => ['/api/']],
+```
+
+Under these paths no PHP session is started (no cookie for API clients), and errors are JSON for any client, 404 and 405 included, instead of the SPA shell. An app with its own `bootstrap.php` starts the session only `if (Exhaust\App::usesSession($app->request))`. To decide by path in your code use `$request->pathSegments()` or `isApiPath()`: they split the path as the router does (`parse_url()` reads `//api/x` as a host).
 ### Health
 
 `GET /health` (liveness) and `GET /ready` (registered checks, 503 when one fails) are added unless the app defines those paths. Register checks with `Health::check('queue', fn () => Queue::driver()->size('webhooks') < 10000 ?: 'backlog')`. Configure under `"health"` in the config.
@@ -983,6 +1004,8 @@ Throw the exception that says what happened; its message is shown to the client:
 | `TooManyRequestsHttpException($retryAfter)` | 429 | `Retry-After` |
 | `ServiceUnavailableHttpException($retryAfter)` | 503 | `Retry-After` |
 | `HttpException($status, ...)` | any | all of them extend it |
+
+Add a stable code a client can act on with `throw (new ForbiddenHttpException('Not in your plan'))->withErrorCode('feature_not_in_plan');`: JSON and Commands answers carry it as `error_code` (`code` stays the HTTP status).
 
 Other exceptions are a 500 with a generic message. The real message is shown with `debug.backend`, and also to SPA users (dialog, curtain) with `exception.show_detail`; api clients never see it because of `show_detail`.
 
@@ -1060,7 +1083,7 @@ Queue::push(new ProcessUberOrder($id, $request->rawBody()));
 - Tables: `php bin/engeen queue:table` writes a migration for `jobs`, `failed_jobs`, `idempotency_keys` and `audit_events`.
 - Worker: `php bin/engeen queue:work --queue=webhooks,default`. SIGTERM finishes the current job first. A job over its timeout kills the worker (needs `pcntl`) and is retried later.
 - Failed jobs: `queue:failed`, `queue:retry <id|all>`, `queue:forget <id>`, `queue:flush`.
-- The current tenant is stored with the job and restored by the worker.
+- The current tenant is stored with the job and restored by the worker. Its log lines carry that tenant, and what a job adds to `LogContext` is dropped when it ends.
 - `Idempotency::once('key', fn () => …)` and the `Idempotent` middleware use `Idempotency::store()` (cache by default, `DatabaseIdempotencyStore` for several hosts).
 
 ## Console, migrations and scheduler
@@ -1079,7 +1102,8 @@ return [
 ];
 ```
 
-- Commands extend `Exhaust\Console\Command` (`$signature`, `$description`, `handle(): int`).
+- Commands extend `Exhaust\Console\Command` (`$signature`, `$description`, `handle(): int`). `$this->secret('Password')` reads without echo. `Exhaust\Support\Process::run(['openssl', ...], channels: [3 => $password], timeout: 10)` runs a program without a shell, with time and output limits.
+- MySQL refuses `CREATE TRIGGER` / `CREATE FUNCTION` (error 1419) to a user without `SUPER` while the binary log is on: set `log_bin_trust_function_creators=1` on the server, or migrate with a user that has `SUPER`.
 - Migrations: `make:migration create_orders_table --create=orders`, `migrate`, `migrate:status`, `migrate:rollback [--step=N]`. Files return `new class extends Exhaust\DB\Migrations\Migration` and use `$this->schema()`.
 - Scheduler: one cron line `* * * * * php bin/engeen schedule:run`, or `schedule:work` as a container process.
 - Generators: `make:controller [--api]`, `make:model [--tenant]`, `make:job`, `make:command`, `make:middleware`. Also `route:list`, `route:check`, `route:cache`, `route:clear`, `db:seed`, `config:cache`, `config:clear` and `tenancy:audit`.
@@ -1099,6 +1123,8 @@ $uber = Http::client()
 
 $order = $uber->get("/orders/{$id}")->throw()->json();
 ```
+
+To decide retries yourself add `->retryWhen(fn (?HttpResponse $r, ?ConnectionException $e, int $attempt) => ...)`. A POST that is not idempotent can safely be repeated only when `!$e->requestMayHaveBeenSent()`.
 
 It runs on the `curl` extension, with no extra dependency. Use `Http::fake([...])` in tests. `DriverManager` registers named adapters (`$platforms->extend('uber', fn () => new UberAdapter(...))`).
 
@@ -1166,13 +1192,16 @@ TenantSchema::foreignKey($table, 'branch_id', 'branches');         // (branch_id
 
 `ON DELETE SET NULL` is refused (MySQL would have to null the tenant column too). Check with `EXPLAIN` that MySQL does not combine the two indexes with `index_merge` under `SELECT ... FOR UPDATE`, which would lock more rows.
 
+Composite keys add indexes: if `EXPLAIN` shows `index_merge` / `intersect` on a locking query, add the composite index it needs or turn it off for the connection (`SET SESSION optimizer_switch='index_merge_intersection=off'`).
+
 Not covered: reads through `toBase()`/`getQuery()`, raw SQL and `DB::table()`.
 
+`Tenant::onChange(fn ($new, $previous) => ...)` is called every time the current tenant changes (`set`, `run` on entry and exit, `clear`), e.g. to give the database session the tenant for row level security. Register it once at bootstrap.
 ## Encryption and secrets
 
 - `Crypt::encrypt()` / `decrypt()` (AES-256-GCM). Keys come from `APP_KEY=kid:base64:…`, and old keys stay readable through `APP_KEYS_OLD`, which allows rotation.
 - Eloquent casts `Security\Casts\Encrypted` and `EncryptedArray`. Add the `HidesEncryptedAttributes` trait to leave them out of `toArray()`.
-- `Redactor::redact($array)` masks tokens, passwords and signatures. `JsonLogger` and the HTTP client use it. In the browser, `DEBUG_FRONTEND` output goes through `Engeen.redact()` (`Engeen.redactKeys.push('rut')` adds keys).
+- `Redactor::redact($array)` masks tokens, passwords and signatures; `redactBody()` also reads JSON, form and XML bodies. `JsonLogger` and the HTTP client use it. In the browser, `DEBUG_FRONTEND` output goes through `Engeen.redact()` (`Engeen.redactKeys.push('rut')` adds keys).
 
 ## Login and session hardening
 
@@ -1258,6 +1287,8 @@ $this->throughApp('GET', '/report', ['X-Requested-With' => 'fetch'])->header('Ca
 ---
 
 ## Template engines
+
+**Twig `strict_variables` and Eloquent models:** a column whose value is `null` is not "set" for Twig, so `{{ order.note ?? '' }}` on a model fails with *Call to undefined method*. Pass arrays to the views (`$order->toArray()`).
 
 Configured in `config/config.php → template_engine.use`. All engines share the same rendering API.
 

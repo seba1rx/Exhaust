@@ -9,6 +9,7 @@ use Exhaust\Contracts\RouteMiddlewareBlueprint;
 use Exhaust\Http\Middleware\ApiToken;
 use Exhaust\Http\Middleware\HmacSignature;
 use Exhaust\Http\Middleware\Idempotent;
+use Exhaust\Http\Middleware\IdempotentReplay;
 use Exhaust\Http\Middleware\IpAllowlist;
 use Exhaust\Http\Middleware\RateLimit;
 use Exhaust\Http\Middleware\RequireCredentialVersion;
@@ -33,6 +34,7 @@ final class Pipeline
         'throttle' => RateLimit::class,
         'ip' => IpAllowlist::class,
         'idempotent' => Idempotent::class,
+        'idempotent-replay' => IdempotentReplay::class,
         'csrf' => VerifyCsrfToken::class,
         'credentials' => RequireCredentialVersion::class,
     ];

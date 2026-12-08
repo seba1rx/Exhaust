@@ -84,7 +84,9 @@ if($isCLI){
         // the same proxies whose X-Forwarded-For is believed (ClientIp)
         "trustedProxies" => array_values(array_filter((array) config('request.trusted_proxies', []), 'is_string')),
     ]);
-    $engineSessionAdmin->activateSession();
+    if (Exhaust\App::usesSession($app->request)) {
+        $engineSessionAdmin->activateSession();
+    }
     $app->sessionManager = $engineSessionAdmin;
 
     // /**

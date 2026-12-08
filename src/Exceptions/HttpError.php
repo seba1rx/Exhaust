@@ -50,7 +50,8 @@ final readonly class HttpError
     public static function fromThrowable(\Throwable $e, string $requestId, ErrorOptions $options, ResponseFormat $format): self
     {
         if ($e instanceof HttpException) {
-            return new self($e->getStatus(), $e->getMessage(), $e->getHeaders(), $e->getDetails(), null, $requestId, $e);
+            $details = $e->getErrorCode() === null ? $e->getDetails() : ['error_code' => $e->getErrorCode()] + $e->getDetails();
+            return new self($e->getStatus(), $e->getMessage(), $e->getHeaders(), $details, null, $requestId, $e);
         }
 
         $spa = $format === ResponseFormat::Commands || $format === ResponseFormat::Html;
@@ -85,7 +86,7 @@ final readonly class HttpError
     {
         $data = ['class' => $e::class, 'file' => $e->getFile(), 'line' => $e->getLine()];
         if ($withTrace) {
-            $data['trace'] = explode("\n", $e->getTraceAsString());
+            $data['trace'] = explode("\n", Trace::of($e));
         }
         return $data;
     }

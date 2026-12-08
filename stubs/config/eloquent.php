@@ -13,6 +13,9 @@ $capsule = new Capsule;
 $capsule->addConnection([
    "driver" => conf()->DB->environment->{$selected}->driver,
    "host" => conf()->DB->environment->{$selected}->host,
+   "port" => conf()->DB->environment->{$selected}->port ?? null,
+   // session time zone (zone name or offset); null keeps the server's
+   "timezone" => conf()->DB->environment->{$selected}->timezone ?? null,
    "database" => conf()->DB->environment->{$selected}->database,
    "username" => conf()->DB->environment->{$selected}->user,
    "password" => conf()->DB->environment->{$selected}->password,

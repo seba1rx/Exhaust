@@ -16,6 +16,9 @@ use Exhaust\Response\Response;
  *   new Idempotent(fn (Request $r) => 'uber:' . ($r->json()['event_id'] ?? ''))
  *   new Idempotent('Idempotency-Key')        // key taken from a header
  *
+ * Keys are separate for each tenant when it is set before this middleware (list it after
+ * ResolveTenant). IdempotentReplay also answers a retry with the first response.
+ *
  * When the controller throws or answers 5xx the key is released, so the
  * sender's retry is processed. A null/empty key skips the check.
  */
@@ -44,7 +47,7 @@ class Idempotent implements RouteMiddlewareBlueprint
         }
 
         $store = $this->store ?? Idempotency::store();
-        $scoped = ($request->route['name'] ?? $request->uri->path) . ':' . $key;
+        $scoped = Idempotency::scope($request, (string) $key);
 
         if (!$store->claim($scoped, $this->ttl)) {
             return Response::json(['status' => 'duplicate', 'key' => $key])->header('X-Idempotent-Replay', 'true');

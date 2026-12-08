@@ -52,6 +52,13 @@ final class CommandsErrorRenderer implements ErrorRendererBlueprint
             'code' => $error->status,
             'request_id' => $error->requestId,
         ];
+        if (isset($error->details['error_code'])) {
+            $body['error_code'] = $error->details['error_code'];
+        }
+        // an expired CSRF token is fixed by loading the page again
+        if ($error->status === 419) {
+            $body['dialog']['error']['buttons'] = ['confirm' => ['text' => 'Reload', 'callback' => 'location.reload()']];
+        }
 
         // exception messages may carry invalid UTF-8; the dialog must still show
         return Response::json($body, $error->status, [], JSON_INVALID_UTF8_SUBSTITUTE)->withHeaders($error->headers);

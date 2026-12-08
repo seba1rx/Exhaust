@@ -45,6 +45,9 @@ final class RouteCacheCommand extends Command
             return self::FAILURE;
         }
 
+        foreach (RouteCheckCommand::brokenMiddlewares($compiled['routes']) as [$method, $path, $spec, $error]) {
+            $this->warn("{$method} {$path}: middleware '{$spec}' can not be built ({$error})");
+        }
         $this->info("Routes cached: {$cacheFile}");
         if (ini_get('opcache.validate_timestamps') === '0') {
             $this->warn('opcache.validate_timestamps=0: restart PHP-FPM/Apache (or reset opcache) so the web server loads the new cache');

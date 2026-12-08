@@ -102,7 +102,7 @@ final class Health
             } catch (\Throwable $e) {
                 $passed = false;
                 $message = 'check failed';
-                Log::error('Readiness check failed', ['check' => $name, 'error' => $e->getMessage(), 'exception' => $e::class]);
+                Log::error('Readiness check failed', ['check' => $name, 'error' => \Exhaust\Exceptions\SafeMessage::message($e), 'exception' => $e::class]);
             }
             $results[$name] = ['ok' => $passed, 'ms' => round((microtime(true) - $start) * 1000, 2)];
             if ($skipped) {

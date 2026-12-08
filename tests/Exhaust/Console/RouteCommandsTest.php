@@ -90,6 +90,22 @@ final class RouteCommandsTest extends TestCase
         $this->assertFileDoesNotExist($cache);
     }
 
+    public function test_a_middleware_that_can_not_be_built_is_reported_before_the_first_request(): void
+    {
+        $this->routes('$r = new Exhaust\Routing\Route(); $r->post("/a", ["App\\\\H"])->middleware("throttle:x,60"); '
+            . '$r->post("/b", ["App\\\\H"])->middleware("no-such-alias"); $r->post("/c", ["App\\\\H"])->middleware("throttle:60,60"); return $r->all();');
+
+        [$code, $output] = $this->call('route:check');
+        $this->assertSame(1, $code);
+        $this->assertStringContainsString('throttle:x,60', $output);
+        $this->assertStringContainsString('no-such-alias', $output);
+        $this->assertStringNotContainsString('throttle:60,60', $output);
+
+        [$code, $output] = $this->call('route:cache');
+        $this->assertSame(0, $code, 'the cache is written: bootstrap.php may register aliases the CLI lacks');
+        $this->assertStringContainsString('no-such-alias', $output);
+    }
+
     public function test_route_cache_warns_about_aliases_registered_in_routes_php(): void
     {
         $alias = 'cachetest' . bin2hex(random_bytes(3));

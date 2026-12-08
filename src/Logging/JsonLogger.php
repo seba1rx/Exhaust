@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Exhaust\Logging;
 
+use Exhaust\Exceptions\SafeMessage;
 use Exhaust\Security\Redactor;
 use Psr\Log\AbstractLogger;
 use Psr\Log\InvalidArgumentException;
@@ -152,7 +153,7 @@ class JsonLogger extends AbstractLogger
     {
         foreach ($context as $key => $value) {
             if ($value instanceof \Throwable) {
-                $context[$key] = ['class' => $value::class, 'message' => $value->getMessage(), 'file' => $value->getFile(), 'line' => $value->getLine()];
+                $context[$key] = ['class' => $value::class, 'message' => SafeMessage::message($value), 'file' => $value->getFile(), 'line' => $value->getLine()];
             } elseif (is_array($value)) {
                 $context[$key] = self::normalize($value);
             } elseif ($value instanceof \JsonSerializable) {

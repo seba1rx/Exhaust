@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Exhaust\Queue;
 
 use Exhaust\Contracts\QueueBlueprint;
+use Exhaust\Exceptions\SafeMessage;
+use Exhaust\Logging\LogContext;
 use Exhaust\Tenancy\Tenant;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
@@ -106,6 +108,23 @@ class Worker
      */
     public function process(QueuedJob $record): void
     {
+        // the worker is a long process: what one job adds to the log context must not reach the next
+        $context = LogContext::fields();
+        try {
+            $this->processRecord($record);
+        } finally {
+            LogContext::replace($context);
+        }
+    }
+
+    /**
+     * Runs one popped job and settles its record: deleted, released or failed.
+     *
+     * @param QueuedJob $record
+     * @return void the record leaves the reserved state
+     */
+    private function processRecord(QueuedJob $record): void
+    {
         $envelope = $record->envelope();
         $tries = max(1, (int) ($envelope['tries'] ?? 1));
         $context = ['job' => $envelope['class'] ?? '?', 'id' => $record->id, 'queue' => $record->queue, 'attempt' => $record->attempts];
@@ -123,6 +142,10 @@ class Worker
             return;
         }
 
+        if ($job->tenantId !== null) {
+            $context['tenant'] = $job->tenantId;
+        }
+
         $start = microtime(true);
         try {
             $this->withTimeout($job->timeout, $context, fn () => Tenant::run($job->tenantId, fn () => $job->handle()));
@@ -133,7 +156,7 @@ class Worker
             }
             $delay = $job->backoff($record->attempts);
             $this->driver->release($record, $delay);
-            $this->logger->warning('Job failed, will retry', $context + ['delay' => $delay, 'error' => $e->getMessage()]);
+            $this->logger->warning('Job failed, will retry', $context + ['delay' => $delay, 'error' => SafeMessage::message($e)]);
             return;
         }
 
@@ -163,13 +186,13 @@ class Worker
     private function failRecord(QueuedJob $record, ?Job $job, \Throwable $e, array $context): void
     {
         $this->driver->fail($record, $e);
-        $this->logger->error('Job moved to failed jobs', $context + ['error' => $e->getMessage()]);
+        $this->logger->error('Job moved to failed jobs', $context + ['error' => SafeMessage::message($e)]);
 
         if ($job !== null) {
             try {
                 Tenant::run($job->tenantId, fn () => $job->failed($e));
             } catch (\Throwable $hookError) {
-                $this->logger->error('Job failed() hook threw', $context + ['error' => $hookError->getMessage()]);
+                $this->logger->error('Job failed() hook threw', $context + ['error' => SafeMessage::message($hookError)]);
             }
         }
     }

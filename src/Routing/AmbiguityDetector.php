@@ -49,7 +49,7 @@ final class AmbiguityDetector
      * Splits the path of a route into its segments.
      *
      * @param string $path e.g. /users/{id}
-     * @return array<int, string> [] for the root path
+     * @return list<string> empty for the root path
      */
     public static function segments(string $path): array
     {

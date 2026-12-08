@@ -23,6 +23,19 @@ final class Tenant
     private static int|string|null $id = null;
 
     /**
+     * Callbacks told when the current tenant changes
+     * @var list<\Closure>
+     */
+    private static array $listeners = [];
+
+    /**
+     * A listener failed, so what the listeners hold may not match $id: tell them again on the
+     * next call, even if the tenant does not change
+     * @var bool
+     */
+    private static bool $outOfStep = false;
+
+    /**
      * Nesting depth of withoutIsolation() calls
      * @var int
      */
@@ -36,7 +49,7 @@ final class Tenant
      */
     public static function set(int|string|null $id): void
     {
-        self::$id = $id;
+        self::switchTo($id, revertOnFailure: true);
     }
 
     /**
@@ -80,8 +93,87 @@ final class Tenant
      */
     public static function clear(): void
     {
-        self::$id = null;
         self::$suspended = 0;
+        self::switchTo(null, revertOnFailure: false);
+    }
+
+    /**
+     * Registers a callback for every change of the current tenant: set(), clear() and
+     * entering and leaving run(). Use it to keep the database session in step (PostgreSQL
+     * row level security: set_config('app.tenant_id', ...)).
+     *
+     * Every listener is called even when one throws. A throw while a tenant is being entered
+     * stops the change (the work does not run); while leaving, the previous tenant stays
+     * restored. The error propagates and the next set(), clear() or run() tells the listeners
+     * again, even if the tenant is the same.
+     *
+     * @param callable(int|string|null, int|string|null): void $listener receives (new, previous)
+     * @return void the listener stays until forgetListeners()
+     */
+    public static function onChange(callable $listener): void
+    {
+        self::$listeners[] = \Closure::fromCallable($listener);
+    }
+
+    /**
+     * Removes the callbacks of onChange() (tests).
+     *
+     * @return void no listener remains
+     */
+    public static function forgetListeners(): void
+    {
+        self::$listeners = [];
+        self::$outOfStep = false;
+    }
+
+    /**
+     * Changes the current tenant and tells the listeners.
+     *
+     * @param int|string|null $id
+     * @param bool $revertOnFailure go back to the previous tenant when a listener throws
+     * @return void $id is current (or the previous one, after a failure with revert)
+     * @throws \Throwable what a listener threw
+     */
+    private static function switchTo(int|string|null $id, bool $revertOnFailure): void
+    {
+        $previous = self::$id;
+        if ($id === $previous && !self::$outOfStep) {
+            return;
+        }
+        self::$id = $id;
+        // cleared before telling: a listener that sets the same tenant again must not recurse
+        self::$outOfStep = false;
+        $failure = self::tell($id, $previous);
+        if ($failure === null) {
+            return;
+        }
+        self::$outOfStep = true;
+        if ($revertOnFailure) {
+            self::$id = $previous;
+            // bring back those that did follow the change
+            self::tell($previous, $id);
+        }
+        throw $failure;
+    }
+
+    /**
+     * Calls every listener.
+     *
+     * @param int|string|null $new
+     * @param int|string|null $previous
+     * @return \Throwable|null the first thing a listener threw
+     */
+    private static function tell(int|string|null $new, int|string|null $previous): ?\Throwable
+    {
+        $failure = null;
+        foreach (self::$listeners as $listener) {
+            try {
+                $listener($new, $previous);
+            } catch (\Throwable $e) {
+                $failure ??= $e;
+            }
+        }
+        return $failure;
     }
 
     /**
@@ -99,13 +191,13 @@ final class Tenant
     {
         $previous = self::$id;
         $suspended = self::$suspended;
-        self::$id = $id;
+        self::switchTo($id, revertOnFailure: true);
         self::$suspended = 0;
         try {
             return $callback();
         } finally {
-            self::$id = $previous;
             self::$suspended = $suspended;
+            self::switchTo($previous, revertOnFailure: false);
         }
     }
 

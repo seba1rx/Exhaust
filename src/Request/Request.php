@@ -8,6 +8,7 @@ use Exhaust\Contracts\RequestBlueprint;
 use Exhaust\Config\Config;
 use Exhaust\Exceptions\HttpException;
 use Exhaust\Logging\Log;
+use Exhaust\Routing\AmbiguityDetector;
 use Exhaust\Tools\CastingTool;
 use League\Uri\Uri;
 use League\Uri\Components\URLSearchParams;
@@ -247,6 +248,34 @@ class Request implements RequestBlueprint
 
         // always initialized so getUriParam() never calls ->get() on null
         $this->identifyUriParams($query ?? "");
+    }
+
+    /**
+     * The path split exactly as the router splits it. Use it instead of parse_url() to decide by
+     * path: parse_url() reads `//api/v1/me` as a host named "api"
+     *
+     * @return list<string> empty for the root path
+     */
+    public function pathSegments(): array
+    {
+        return AmbiguityDetector::segments((string) $this->uri->path);
+    }
+
+    /**
+     * Tells whether the path is under one of request.api_prefixes: no PHP session is started for it
+     * and its errors (also 404 and 405) are JSON
+     *
+     * @return bool
+     */
+    public function isApiPath(): bool
+    {
+        foreach ((array) self::appConfig('request.api_prefixes', []) as $prefix) {
+            $wanted = AmbiguityDetector::segments((string) $prefix);
+            if ($wanted !== [] && array_slice($this->pathSegments(), 0, count($wanted)) === $wanted) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -700,7 +729,7 @@ class Request implements RequestBlueprint
     private function setRequestId(): void
     {
         $received = (string) $this->header('x-request-id', '');
-        $this->requestId = preg_match('/^[A-Za-z0-9._\-]{1,128}$/', $received)
+        $this->requestId = preg_match('/^[A-Za-z0-9._\-]{1,128}$/D', $received)
             ? $received
             : bin2hex(random_bytes(8));
     }

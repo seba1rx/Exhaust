@@ -81,6 +81,9 @@ final class Redactor
      */
     public static function redactBody(string $body): string
     {
+        if (str_starts_with(ltrim($body, "\xEF\xBB\xBF \t\r\n"), '<')) {
+            return self::redactXml($body);
+        }
         $json = json_decode($body, true);
         if (is_array($json)) {
             return (string) json_encode(self::redact($json), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
@@ -92,5 +95,68 @@ final class Redactor
             }
         }
         return $body;
+    }
+
+    /**
+     * Masks sensitive elements and attributes of an XML (SOAP) body, by local name.
+     *
+     * The text is not parsed and rewritten, so everything else stays byte for byte. As with
+     * JSON keys, a sensitive element is masked with all its content; one that is never closed
+     * (a truncated body) masks the rest.
+     *
+     * @param string $xml
+     * @return string
+     */
+    private static function redactXml(string $xml): string
+    {
+        $tokens = preg_split(
+            '/(<!\[CDATA\[.*?\]\]>|<!--.*?-->|<(?:"[^"]*"|\'[^\']*\'|[^\'"<>])*>)/s',
+            $xml,
+            -1,
+            PREG_SPLIT_DELIM_CAPTURE
+        );
+        if ($tokens === false) {
+            return self::MASK;
+        }
+
+        $out = '';
+        $hidden = null;   // name of the sensitive element being skipped
+        $depth = 0;       // nesting of elements with that same name inside it
+        foreach ($tokens as $token) {
+            $isTag = preg_match('/^<(\/?)([^\s\/>!?]+)/', $token, $m) === 1;
+            if ($hidden !== null) {
+                if ($isTag && $m[2] === $hidden) {
+                    if ($m[1] === '/') {
+                        if ($depth === 0) {
+                            $out .= self::MASK . $token;
+                            $hidden = null;
+                        } else {
+                            $depth--;
+                        }
+                    } elseif (!str_ends_with($token, '/>')) {
+                        $depth++;
+                    }
+                }
+                continue;
+            }
+            if (!$isTag || $m[1] === '/') {
+                $out .= $token;
+                continue;
+            }
+
+            $out .= preg_replace_callback(
+                '/(\s)([^\s=\/<>"\']+)(\s*=\s*)("[^"]*"|\'[^\']*\')/',
+                static fn (array $a): string => !str_starts_with($a[2], 'xmlns') && self::isSensitive($a[2])
+                    ? $a[1] . $a[2] . $a[3] . '"' . self::MASK . '"'
+                    : $a[0],
+                $token
+            );
+            $colon = strrpos($m[2], ':');
+            if (!str_ends_with($token, '/>') && self::isSensitive($colon === false ? $m[2] : substr($m[2], $colon + 1))) {
+                $hidden = $m[2];
+                $depth = 0;
+            }
+        }
+        return $hidden === null ? $out : $out . self::MASK;
     }
 }

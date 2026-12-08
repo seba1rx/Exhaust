@@ -134,6 +134,7 @@ final class ErrorResponder
 
         $error = HttpError::forStatus(500, $request->id());
         $format = match (true) {
+            $request->isApiPath() => ResponseFormat::Json,
             $request->isAsync() => ResponseFormat::Commands,
             $request->wantsJson() => ResponseFormat::Json,
             default => ResponseFormat::Html,
@@ -256,7 +257,7 @@ final class ErrorResponder
                 $context === [] ? '' : ' ' . json_encode($context, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR)
             ));
             if ($options->showTrace) {
-                error_log($e->getTraceAsString());
+                error_log(Trace::of($e));
             }
         }
 

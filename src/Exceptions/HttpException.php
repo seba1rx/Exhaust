@@ -32,6 +32,37 @@ class HttpException extends \RuntimeException
     }
 
     /**
+     * Stable machine code of the cause, besides the status
+     * @var string|null
+     */
+    private ?string $errorCode = null;
+
+    /**
+     * Sets a stable code of the cause, sent as "error_code" in the JSON and commands answers,
+     * so clients decide without parsing the message.
+     *
+     *   throw (new ForbiddenHttpException('Not in your plan'))->withErrorCode('feature_not_in_plan');
+     *
+     * @param string $errorCode e.g. 'idempotency_key_reused'
+     * @return static this exception
+     */
+    public function withErrorCode(string $errorCode): static
+    {
+        $this->errorCode = $errorCode;
+        return $this;
+    }
+
+    /**
+     * Returns the machine code of the cause.
+     *
+     * @return string|null null when none was set
+     */
+    public function getErrorCode(): ?string
+    {
+        return $this->errorCode;
+    }
+
+    /**
      * Returns the HTTP status code.
      *
      * @return int

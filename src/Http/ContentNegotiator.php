@@ -33,7 +33,7 @@ final class ContentNegotiator
 
         return match (true) {
             $type === 'raw' && !$wantsJson => ResponseFormat::Text,
-            $type === 'api' || $type === 'raw' || $headless => ResponseFormat::Json,
+            $type === 'api' || $type === 'raw' || $headless || $request->isApiPath() => ResponseFormat::Json,
             $request->isAsync() => ResponseFormat::Commands,
             $wantsJson => ResponseFormat::Json,
             str_contains(strtolower((string) $request->header('accept', '')), 'text/html') => ResponseFormat::Html,

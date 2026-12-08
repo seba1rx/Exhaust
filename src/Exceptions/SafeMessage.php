@@ -37,6 +37,18 @@ final class SafeMessage
     }
 
     /**
+     * The message of a throwable, without SQL nor values when the database is behind it.
+     * Unlike of(), it keeps the plain message of any other error.
+     *
+     * @param \Throwable $e
+     * @return string
+     */
+    public static function message(\Throwable $e): string
+    {
+        return self::pdoCause($e) === null ? $e->getMessage() : self::of($e);
+    }
+
+    /**
      * Finds the PDOException behind a database error.
      *
      * @param \Throwable $e

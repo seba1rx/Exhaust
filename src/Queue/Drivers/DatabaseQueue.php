@@ -155,7 +155,8 @@ class DatabaseQueue implements QueueBlueprint
             $db->table($this->failedTable)->insert([
                 'queue' => $job->queue,
                 'payload' => $job->payload,
-                'exception' => $e::class . ': ' . $e->getMessage() . "\n" . $e->getTraceAsString(),
+                // no bound values nor frame arguments: this row is kept and read by people
+                'exception' => $e::class . ': ' . \Exhaust\Exceptions\SafeMessage::message($e) . "\n" . \Exhaust\Exceptions\Trace::of($e),
                 'failed_at' => time(),
             ]);
             $db->table($this->table)->where('id', $job->id)->delete();

@@ -87,8 +87,31 @@ class MigrationRunner
     public function migrate(bool $pretend = false): array
     {
         $this->ensureRepository();
-        $files = $this->migrator->run([$this->path], ['pretend' => $pretend]);
+        try {
+            $files = $this->migrator->run([$this->path], ['pretend' => $pretend]);
+        } catch (\Throwable $e) {
+            $hint = self::hint($e);
+            throw $hint === null ? $e : new \RuntimeException($e->getMessage() . "\n\n" . $hint, 0, $e);
+        }
         return array_map(fn (string $file): string => $this->migrator->getMigrationName($file), $files);
+    }
+
+    /**
+     * Advice for the database errors whose message does not say what to do.
+     *
+     * @param \Throwable $e what a migration threw
+     * @return string|null null when there is nothing to add
+     */
+    public static function hint(\Throwable $e): ?string
+    {
+        for ($cause = $e; $cause !== null; $cause = $cause->getPrevious()) {
+            // MySQL refuses CREATE TRIGGER/FUNCTION without SUPER while the binary log is on
+            if ($cause instanceof \PDOException && ($cause->errorInfo[1] ?? null) === 1419) {
+                return 'MySQL error 1419: creating triggers or functions with the binary log on needs SUPER. '
+                    . 'Set log_bin_trust_function_creators=1 on the server, or run the migrations with a user that has SUPER.';
+            }
+        }
+        return null;
     }
 
     /**

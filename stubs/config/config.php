@@ -113,6 +113,11 @@ return [
          */
         "trusted_proxies" => [],
         /**
+         * Path prefixes that are an API (e.g. "/api/"): no PHP session is started
+         * for them and their errors, 404 and 405 included, are JSON.
+         */
+        "api_prefixes" => [],
+        /**
          * A list of paths that should be ignored by the app. This can be useful
          * when the frontend is requesting resources like assets (favicon, js,
          * css, etc) and you don't want the app to try to manage those requests,

@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace Exhaust\Console;
 
+use Symfony\Component\Console\Helper\QuestionHelper;
 use Symfony\Component\Console\Helper\Table;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
+use Symfony\Component\Console\Question\Question;
 
 /**
  * Base class for console commands run with `php bin/engeen <name>`.
@@ -122,6 +124,22 @@ abstract class Command
     protected function option(string $name): mixed
     {
         return $this->input->getOption($name);
+    }
+
+    /**
+     * Asks for a password or token without showing what is typed; the terminal is restored also
+     * when the command is interrupted.
+     *
+     * @param string $question e.g. 'Password'
+     * @return string|null null when the command runs without interaction (-n)
+     * @throws \Symfony\Component\Console\Exception\RuntimeException when the input can not be hidden
+     */
+    protected function secret(string $question): ?string
+    {
+        $hidden = (new Question($question . ': '))->setHidden(true)->setHiddenFallback(false)->setTrimmable(false);
+        $answer = (new QuestionHelper())->ask($this->input, $this->output, $hidden);
+
+        return $answer === null ? null : rtrim((string) $answer, "\r\n");
     }
 
     /**
