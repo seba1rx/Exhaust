@@ -101,6 +101,8 @@ Short aliases `get()`, `post()`, `put()`, `patch()` and `delete()` do the same.
 
 Route parameters wrapped in `{braces}` are passed to the action in declaration order, followed by the payload array: `show(int $id, array $payload)`. They also stay available as `app()->request->routeParam('id')`. Every literal segment must match, and an unknown method on a known path answers 405.
 
+A route without `->name()` is named after its method and path. `throttle` and `idempotent`/`idempotent-replay` scope their keys by the route name, so name the routes that use them: their budgets and keys then survive a change of path.
+
 ### Matching order
 
 `Router::match()` is deterministic: among the routes with the same method and segment count, the one with **more literal segments** wins, whatever the declaration order. So `/users/me` and `/users/{id}` can live together, and `/users/me` always answers `/users/me`. A tie is only possible between ambiguous routes (below); the route declared first wins. `HEAD` falls back to `GET`, and params are URL-decoded.

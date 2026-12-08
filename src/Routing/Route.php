@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace Exhaust\Routing;
 
-use Exhaust\Tools\StringTool;
-
 /**
  * Collects the route definitions of the app (config/routes.php).
  *
@@ -205,6 +203,25 @@ class Route
     }
 
     /**
+     * Name of a route declared without name(). It must be the same on every request (routes.php
+     * runs each time): idempotency keys and rate limit budgets are scoped by it.
+     *
+     * @param string $method
+     * @param string $path with the group prefixes
+     *
+     * @return string 'r' and 15 hexadecimal characters of the method and path, numbered when repeated
+     */
+    private function defaultName(string $method, string $path): string
+    {
+        $base = 'r' . substr(hash('sha256', $method . ' ' . $path), 0, 15);
+        $name = $base;
+        for ($i = 2; isset($this->routes[$method][$name]); $i++) {
+            $name = "{$base}-{$i}";
+        }
+        return $name;
+    }
+
+    /**
      * Adds a new route
      *
      * @param string $method
@@ -216,7 +233,6 @@ class Route
     {
         $action_assoc = $this->bindActionProperties($action);
 
-        $name = StringTool::generateRandomSerial();
         $type = 'spa';
         $pipeline = [];
         $prefix = '';
@@ -230,8 +246,11 @@ class Route
             $pipeline = array_merge($pipeline, (array) ($group['middleware'] ?? []));
         }
 
+        $fullPath = self::joinPath($prefix, $path);
+        $name = $this->defaultName($method, $fullPath);
+
         $this->routes[$method][$name] = [
-            "path" => self::joinPath($prefix, $path),
+            "path" => $fullPath,
             "class" => $action_assoc['class'],
             "function" => $action_assoc['function'],
             "type" => $type,

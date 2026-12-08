@@ -637,11 +637,24 @@ final class App extends Singleton implements \JsonSerializable
     {
         return $this->isHeadless()
             || ($route !== null && $this->request->isApiRoute())
-            // nothing under an API prefix gets the SPA shell or commands for an unknown path
-            || ($route === null && $this->request->isApiPath())
+            // nothing under an API prefix gets the SPA shell (it needs a session) or its commands
+            || $this->request->isApiPath()
             // nothing to render for a webhook/JSON client hitting an unknown path: answer 404/405
             || ($route === null && $this->request->isNavigation()
                 && (!in_array($this->request->getRequestMethod(), ['GET', 'HEAD'], true) || $this->request->wantsJson()));
+    }
+
+    /**
+     * Tells whether what a matched controller returns is sent as SPA commands (the same decision
+     * dispatchRequest() makes), and not as the data of an API.
+     *
+     * @param Request $request with its matched route
+     *
+     * @return bool
+     */
+    public function answersWithCommands(Request $request): bool
+    {
+        return !$this->isHeadless() && !$request->isApiRoute() && !$request->isApiPath() && $request->isAsync();
     }
 
     /**

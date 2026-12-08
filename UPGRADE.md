@@ -2,6 +2,12 @@
 
 Checklists for apps that consume `seba1rx/exhaust`. Details of each change are in [CHANGELOG.md](CHANGELOG.md).
 
+## 1.5.0 → 1.5.1
+
+- [ ] `composer update seba1rx/exhaust` and, if you cache routes, `php bin/engeen route:cache`. That changes the default names, so idempotency keys already claimed on unnamed routes are forgotten: do it when no redelivery is pending.
+- [ ] `throttle` now limits the routes declared without `->name()`: review their limits.
+- [ ] Give a name to the routes that use `idempotent` or `idempotent-replay`: the default name follows the path, so changing the path forgets the keys.
+
 ## 1.4.1 → 1.5.0
 
 - [ ] `composer update seba1rx/exhaust`.

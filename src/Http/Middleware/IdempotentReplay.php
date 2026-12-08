@@ -137,7 +137,7 @@ class IdempotentReplay implements RouteMiddlewareBlueprint
      */
     private static function responseFrom(mixed $result, Request $request): Response
     {
-        if (is_array($result) && !App::getInstance()->isHeadless() && !$request->isApiRoute() && $request->isAsync()) {
+        if (is_array($result) && App::getInstance()->answersWithCommands($request)) {
             return Response::json((object) Commands::validateCommands($result), 200, [], JSON_INVALID_UTF8_SUBSTITUTE);
         }
 

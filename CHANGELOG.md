@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.5.1 (2026-12-08)
+
+### Security
+
+- **Routes without `->name()` are throttled and deduplicated again.** Their name was random on every request, and `RateLimit` (`throttle`) and `Idempotent`/`IdempotentReplay` scope their keys by it: `throttle` never limited those routes and a repeated idempotency key ran the operation again. The default name now comes from the method and path. (Cached routes kept the name of the moment of `route:cache`.)
+
+### Fixed
+
+- New `App::answersWithCommands($request)`: whether the controller's array is sent as SPA commands.
+- A route without `->api()` under `request.api_prefixes` now goes straight to its controller, like an api route: a browser navigation answered 500 (the SPA shell needs a session), and an async request got its array as SPA commands (now it is plain JSON: `[]` stays `[]`).
+
+### Changed — check when upgrading
+
+- `throttle` on routes without a name starts answering 429: check that the limits are the ones you want.
+
 ## 1.5.0 (2026-12-08)
 
 API paths without a session, idempotency that replays the first response, and secrets kept out of logs.
