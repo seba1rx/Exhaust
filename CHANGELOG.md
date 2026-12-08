@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.2 (2026-12-08)
+
+### Fixed
+
+- The console did not show the advice for MySQL error 1419 (added in 1.5.0) unless run with `-v`.
+
 ## 1.5.1 (2026-12-08)
 
 ### Security

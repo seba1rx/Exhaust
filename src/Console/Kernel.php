@@ -26,6 +26,7 @@ use Exhaust\Console\Commands\SeedCommand;
 use Exhaust\Console\Commands\TenancyAuditCommand;
 use Exhaust\Console\Commands\ConfigCacheCommand;
 use Exhaust\Console\Commands\ConfigClearCommand;
+use Exhaust\DB\Migrations\MigrationRunner;
 use Exhaust\Scheduling\Schedule;
 use Exhaust\Exceptions\ErrorResponder;
 use Exhaust\Exceptions\SafeMessage;
@@ -209,6 +210,11 @@ class Kernel
                 }
                 ErrorResponder::report($e);
                 $output->writeln('<error>' . OutputFormatter::escape(SafeMessage::of($e)) . '</error>');
+                // SafeMessage keeps only the database error, so the advice is added apart
+                $hint = MigrationRunner::hint($e);
+                if ($hint !== null) {
+                    $output->writeln('<comment>' . OutputFormatter::escape($hint) . '</comment>');
+                }
                 $output->writeln('<comment>Run with -v for the full error.</comment>');
                 return Command::FAILURE;
             }
