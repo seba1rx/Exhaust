@@ -316,10 +316,12 @@ var Engeen = globalThis.Engeen ?? {
      * includeCss/includeScript assets are loaded first, so the html and
      * script commands of the same response can use them.
      *
-     * With `allowed`, only those commands run and the others are dropped with a warning. Use it for anything
-     * that is not the answer to your own request, such as a push channel: `['html', 'toast', 'log']`.
-     * `script`, `echo`, `assignValue` and `includeScript` run code or load it, so leave them out there.
-     * Without it, every command runs.
+     * With `allowed`, only those commands run and the others are dropped with a warning. Without it, every
+     * command runs. Use it for anything that is not the answer to your own request, such as a push channel.
+     *
+     * The list filters command names only, it does not make their content safe: `html` assigns innerHTML and
+     * the dialog drivers render `toast`/`dialog` texts as HTML, so an `onerror` attribute in them runs code.
+     * Allow those only for messages your own server builds, with every user value escaped.
      *
      * @param {Object} response
      * @param {string[]|null} [allowed] names of the commands that may run; null for all

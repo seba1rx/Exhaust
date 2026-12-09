@@ -495,14 +495,18 @@ Engeen.request.delete({ url: '/users/7', payload: { id: 7 } });
 
 `Engeen.executeCommands(response, allowed)` takes an optional list of command names. With it, only those run and the
 rest are dropped with a console warning. Use it for anything that is not the answer to your own request, such as a
-push channel (websocket, server-sent events), where whoever can publish would otherwise run code in the page:
+push channel (websocket, server-sent events):
 
 ```js
 Engeen.executeCommands(message, ['html', 'toast', 'log']);   // script, echo, assignValue, includeScript… are ignored
 ```
 
-`script`, `echo`, `includeScript` and `assignValue` run or load code or change globals; `dialog` callbacks are code
-too. Leave them out of the list. `Engeen.commandNames` has every command name.
+**The list filters command names only; it does not make their content safe.** `html` assigns `innerHTML` and the
+dialog drivers render `toast` and `dialog` texts as HTML, so `<img src=x onerror="…">` inside them runs code. Allow
+them only for messages your own server builds, and escape every user value there (`htmlspecialchars()`). If you
+cannot trust the sender, allow only `['log']`.
+
+`Engeen.commandNames` has every command name.
 
 ### Errors and `Engeen.request.onError`
 

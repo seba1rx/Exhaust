@@ -6,7 +6,7 @@ Checklists for apps that consume `seba1rx/exhaust`. Details of each change are i
 
 - [ ] `composer update seba1rx/exhaust -W` (it brings `seba1rx/sessionadmin` 3.1.0) and publish the new `resources/js/engeen.js` in the app (the `assignValue` fix is in the client).
 - [ ] Search the app for `assignValue(`: names must be plain identifiers or dotted paths (`config.theme`). `items[0]` or an expression is no longer evaluated.
-- [ ] Code that listens to a push channel (websocket, SSE) and calls `Engeen.executeCommands(message)`: pass the allowed list, `Engeen.executeCommands(message, ['html', 'toast', 'log'])`.
+- [ ] Code that listens to a push channel (websocket, SSE) and calls `Engeen.executeCommands(message)`: pass the allowed list, e.g. `Engeen.executeCommands(message, ['html', 'toast', 'log'])`. The list filters names only: `html` and `toast` still render HTML, so escape user values on the server.
 
 ## 1.5.2 → 1.6.0
 

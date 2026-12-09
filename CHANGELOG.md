@@ -8,7 +8,7 @@
 
 ### Added
 
-- **`Engeen.executeCommands(response, allowed)`**: an optional list of the commands that may run; the others are ignored with a warning. For push channels such as websockets, where `['html', 'toast', 'log']` keeps whoever can publish from running code. `Engeen.commandNames` lists every command.
+- **`Engeen.executeCommands(response, allowed)`**: an optional list of the commands that may run; the others are ignored with a warning. For push channels such as websockets, to leave out `script`, `echo`, `assignValue` and `includeScript`. `Engeen.commandNames` lists every command. (Corrected after the release: the list filters names only. `html` and `toast` render HTML, so a publisher that controls their content can still run code.)
 
 ### Fixed
 
