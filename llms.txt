@@ -2,7 +2,7 @@
 
 > Core of the Engeen PHP framework (Composer package `seba1rx/exhaust`). Two ways to answer a request: the SPA **commands pattern** (controllers queue commands such as html, dialog, script or log that `engeen.js` runs in the browser) and **api/raw routes** that return a `Response` object (webhooks, server-to-server clients). It also ships queues, a console, migrations, a scheduler, an HTTP client with OAuth2, multitenancy, encryption, JSON logging and testing helpers.
 
-PHP >= 8.4 · Namespace `Exhaust\` · PSR-4 from `src/` · Version 1.4.1 · This is a library: the consuming app has `bootstrap.php`, `config/`, `public/index.php`, `bin/engeen` and `App\` code.
+PHP >= 8.4 · Namespace `Exhaust\` · PSR-4 from `src/` · Version 1.6.1 · This is a library: the consuming app has `bootstrap.php`, `config/`, `public/index.php`, `bin/engeen` and `App\` code.
 
 Docs in the repo: `README.md` (usage), `CHANGELOG.md` (what changed in each version), `UPGRADE.md` (upgrade checklists), `stubs/` (files the app copies).
 
@@ -285,8 +285,7 @@ src/
 ├── Tenancy/                 Tenant, BelongsToTenant, TenantScope, TenantQueryBuilder, TenantTableBuilder, ScopedViaParent, ViaParentScope, ChildQueryBuilder, ParentScopedBelongsToMany, TenantSchema, ResolveTenant
 ├── Testing/                 InteractsWithHttp, TestResponse, InteractsWithDatabase
 ├── TemplateEngine/Piston.php
-├── Tools/                   CastingTool, StringTool, MinifyTool, ...
-└── Websocket/
+└── Tools/                   CastingTool, StringTool, MinifyTool, ...
 resources/js/engeen.js       frontend command engine (+ drivers/ for swal2 and notiflix)
 stubs/                       config/, bin/engeen, docker/ to copy into the app
 ```

@@ -8,7 +8,7 @@ use Exhaust\Tools\StringTool;
 /**
  * This class is used in the Logger.php class to delegate the log work to the defined log methods here
  *
- * @package Thruway
+ * @package Exhaust
  */
 class ExhaustLogger extends AbstractLogger
 {
