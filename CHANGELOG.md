@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.1 (2026-12-08)
+
+### Fixed
+
+- Under Apache (mod_php), reopening a released session (`write()` on a `readOnlySession()` route) sent the session cookie twice. Needs `seba1rx/sessionadmin` 3.0.6, which also stops sending replaced ids on login and logout.
+
 ## 1.6.0 (2026-12-08)
 
 ### Security

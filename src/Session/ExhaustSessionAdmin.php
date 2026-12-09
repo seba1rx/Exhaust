@@ -154,6 +154,8 @@ final class ExhaustSessionAdmin extends SessionAdmin implements ReleasableSessio
         if (!session_start(['cache_limiter' => ''])) {
             throw new SessionReopenException('The session can not be reopened: session_start() failed');
         }
+        // a second session_start() queues the cookie again: under mod_php both would be sent
+        $this->syncSessionCookies();
         $this->releasedId = null;
     }
 
