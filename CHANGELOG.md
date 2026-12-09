@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.7.0 (2026-12-09)
 
 ### Security
 
@@ -18,6 +18,7 @@
 
 - A name given to `assignValue` that is not a dotted identifier (`items[0]`, `a-b`, an expression) is now refused by the client with a console error. Before it was evaluated as JavaScript.
 - Removed the empty `src/Websocket/` folder; the websocket code lives in its own package.
+- Requires `seba1rx/sessionadmin` ^3.1.0, which fixes the IP check for IPv4 clients reported as IPv6 (`::ffff:a.b.c.d`). Sessions opened from some IPv6 addresses end once after the update.
 ## 1.6.1 (2026-12-08)
 
 ### Fixed
