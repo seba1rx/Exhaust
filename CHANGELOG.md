@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- **`assignValue` ran the value as JavaScript.** `engeen.js` built the assignment with `eval`, so a text with a quote (`a'; …; //`) executed code in the page of anyone who received it. Any app that passed user text to `Commands::assignValue()` was affected. The client now assigns the value as data. The name must be plain identifiers separated by dots; `__proto__`, `constructor` and `prototype` are refused.
+
+### Added
+
+- **`Engeen.executeCommands(response, allowed)`**: an optional list of the commands that may run; the others are ignored with a warning. For push channels such as websockets, where `['html', 'toast', 'log']` keeps whoever can publish from running code. `Engeen.commandNames` lists every command.
+
+### Fixed
+
+- `Commands::assignValue()` kept only the last call and the client applied only the first entry. Every call now adds one assignment and the client applies them all.
+
+### Changed — check when upgrading
+
+- A name given to `assignValue` that is not a dotted identifier (`items[0]`, `a-b`, an expression) is now refused by the client with a console error. Before it was evaluated as JavaScript.
+- Removed the empty `src/Websocket/` folder; the websocket code lives in its own package.
 ## 1.6.1 (2026-12-08)
 
 ### Fixed

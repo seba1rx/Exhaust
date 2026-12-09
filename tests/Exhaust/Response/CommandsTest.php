@@ -54,6 +54,20 @@ final class CommandsTest extends TestCase
         $this->assertEquals(42, $cmds['assignValue']['myVar']);
     }
 
+    public function test_assignValue_keeps_every_assignment_of_the_response(): void
+    {
+        Commands::assignValue('first', 1);
+        Commands::assignValue('second', 'two');
+        $this->assertSame(['first' => 1, 'second' => 'two'], Commands::all()['assignValue']);
+    }
+
+    public function test_assignValue_assigning_the_same_name_twice_keeps_the_last(): void
+    {
+        Commands::assignValue('v', 1);
+        Commands::assignValue('v', 2);
+        $this->assertSame(['v' => 2], Commands::all()['assignValue']);
+    }
+
     // --- console_log ---
 
     public function test_console_log_stores_value(): void

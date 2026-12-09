@@ -137,3 +137,106 @@ test('cancel with a callback runs only the cancel callback', async () => {
     await tick();
     assert.deepEqual([...ctx.ran], ['cancel']);
 });
+
+// --- assignValue: values are data, never code ---
+
+/** A page with engeen.js loaded; console errors are collected in `errors`. */
+function engeenPage() {
+    const ctx = page({ errors: [], warnings: [] });
+    vm.runInContext(js('engeen.js'), ctx);
+    vm.runInContext(`
+        Engeen.console.error = (...a) => errors.push(a.join(' '));
+        Engeen.console.warning = (...a) => warnings.push(a.join(' '));
+    `, ctx);
+    return ctx;
+}
+
+/** Runs executeCommands in the page with the given response and optional allowed list. */
+const execute = (ctx, response, allowed) => {
+    ctx.response = response;
+    ctx.allowed = allowed;
+    return vm.runInContext('Engeen.executeCommands(response, allowed)', ctx);
+};
+
+test('assignValue sets a global to a string, a number, a boolean, null and an object', async () => {
+    const ctx = engeenPage();
+    await execute(ctx, { assignValue: { s: 'text', n: 42, b: false, z: null, o: { a: [1, 2] } } });
+    assert.equal(ctx.s, 'text');
+    assert.equal(ctx.n, 42);
+    assert.equal(ctx.b, false);
+    assert.equal(ctx.z, null);
+    assert.deepEqual(JSON.parse(JSON.stringify(ctx.o)), { a: [1, 2] });
+});
+
+for (const [name, value] of [
+    ['a quote that closes the string', "a'; globalThis.hit = true; //"],
+    ['a backslash before the quote', "a\\'; globalThis.hit = true; //"],
+    ['a line break', "line1\nglobalThis.hit = true;\nline3"],
+    ['a closing script tag', '</script><script>globalThis.hit = true</script>'],
+    ['a template literal', '${globalThis.hit = true}`'],
+]) {
+    test(`assignValue keeps ${name} as plain text`, async () => {
+        const ctx = engeenPage();
+        await execute(ctx, { assignValue: { v: value } });
+        assert.equal(ctx.hit, undefined, 'the value ran as code');
+        assert.equal(ctx.v, value);
+    });
+}
+
+for (const name of ['x = 1; globalThis.hit = true; //', 'a b', '1abc', '', 'a..b', 'a.', "a['b']", '__proto__.polluted', 'a.constructor.prototype.p', 'a.__proto__.p']) {
+    test(`assignValue refuses the variable name ${JSON.stringify(name)}`, async () => {
+        const ctx = engeenPage();
+        await execute(ctx, { assignValue: { [name]: 'x' } });
+        assert.equal(ctx.hit, undefined);
+        assert.equal(vm.runInContext('({}).polluted', ctx), undefined);
+        assert.equal(ctx.errors.length, 1, 'it should report the refused name');
+    });
+}
+
+test('assignValue sets a dotted path and creates the missing objects', async () => {
+    const ctx = engeenPage();
+    await execute(ctx, { assignValue: { 'app.config.theme': 'dark' } });
+    assert.equal(ctx.app.config.theme, 'dark');
+});
+
+test('assignValue applies every assignment of the response', async () => {
+    const ctx = engeenPage();
+    await execute(ctx, { assignValue: { first: 1, second: 2 } });
+    assert.equal(ctx.first, 1);
+    assert.equal(ctx.second, 2);
+});
+
+// --- a list of allowed commands (push channels) ---
+
+test('executeCommands without a list runs every command', async () => {
+    const ctx = engeenPage();
+    await execute(ctx, { script: "globalThis.ranScript = true", assignValue: { v: 1 } });
+    assert.equal(ctx.ranScript, true);
+    assert.equal(ctx.v, 1);
+});
+
+test('executeCommands with a list ignores the other commands and says so', async () => {
+    const ctx = engeenPage();
+    await execute(ctx, { script: "globalThis.ranScript = true", assignValue: { v: 1 }, echo: '<p>x</p>', includeScript: ['/x.js'], console_log: 'hi' }, ['log']);
+    assert.equal(ctx.ranScript, undefined);
+    assert.equal(ctx.v, undefined);
+    assert.match(ctx.warnings[0], /^Commands not allowed here were ignored/);
+    for (const name of ['script', 'assignValue', 'echo', 'includeScript']) assert.match(ctx.warnings[0], new RegExp(name));
+});
+
+test('executeCommands with a list still runs the listed commands', async () => {
+    const box = { innerHTML: '' };
+    const ctx = page({ errors: [], warnings: [], document: { getElementById: (id) => (id === 'box' ? box : null) } });
+    vm.runInContext(js('engeen.js'), ctx);
+    ctx.response = { html: { box: '<b>hi</b>' }, script: "globalThis.ranScript = true" };
+    ctx.allowed = ['html'];
+    await vm.runInContext('Engeen.executeCommands(response, allowed)', ctx);
+    assert.equal(box.innerHTML, '<b>hi</b>');
+    assert.equal(ctx.ranScript, undefined);
+});
+
+test('an empty list runs nothing', async () => {
+    const ctx = engeenPage();
+    await execute(ctx, { assignValue: { v: 1 } }, []);
+    assert.equal(ctx.v, undefined);
+});

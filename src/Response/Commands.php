@@ -130,18 +130,20 @@ class Commands
     ];
 
     /**
-     * Adds to the array of commands a command to assign a value to a variable, this will be executed by the JS instance in the client side.
+     * Adds to the array of commands a command to assign a value to a global JS variable, run by the client.
      *
-     * @param mixed $var_name
-     * @param mixed $value
+     * Each call adds one assignment to the response; the same name twice keeps the last value. The client takes
+     * the value as data, never as code. The name is plain identifiers separated by dots (`config.theme`); anything
+     * else is refused by the client with a console error.
+     *
+     * @param string $var_name
+     * @param mixed $value a string, number, bool, null or JSON-serializable array
      * @return void
      */
     public static function assignValue(string $var_name, mixed $value): void
     {
         if(!isset(self::$commands["assignValue"])) self::$commands["assignValue"] = [];
-        self::$commands["assignValue"] = [
-            $var_name => $value,
-        ];
+        self::$commands["assignValue"][$var_name] = $value;
     }
 
     /**

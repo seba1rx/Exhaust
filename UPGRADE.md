@@ -2,6 +2,12 @@
 
 Checklists for apps that consume `seba1rx/exhaust`. Details of each change are in [CHANGELOG.md](CHANGELOG.md).
 
+## 1.6.1 → next
+
+- [ ] `composer update seba1rx/exhaust` and publish the new `resources/js/engeen.js` in the app (the `assignValue` fix is in the client).
+- [ ] Search the app for `assignValue(`: names must be plain identifiers or dotted paths (`config.theme`). `items[0]` or an expression is no longer evaluated.
+- [ ] Code that listens to a push channel (websocket, SSE) and calls `Engeen.executeCommands(message)`: pass the allowed list, `Engeen.executeCommands(message, ['html', 'toast', 'log'])`.
+
 ## 1.5.2 → 1.6.0
 
 - [ ] `composer update seba1rx/exhaust`. Apps without tenants have nothing else to do.

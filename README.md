@@ -260,7 +260,12 @@ return Commands::toResponse(422);            // validate the commands and send t
 ```php
 Commands::assignValue('currentUserId', 42);
 Commands::assignValue('config', ['theme' => 'dark', 'lang' => 'es']);
+Commands::assignValue('app.settings.theme', 'dark');   // dotted path; missing objects are created
 ```
+
+Every call adds one assignment to the response. The client takes the value as data (it is never run as code), so it is
+safe to pass user text. The name must be plain identifiers separated by dots; anything else (`a['b']`, `x = 1; …`,
+`__proto__`, `constructor`, `prototype`) is refused with a console error.
 
 ---
 
@@ -486,7 +491,18 @@ Engeen.request.delete({ url: '/users/7', payload: { id: 7 } });
 | `log.info/error/debug/warning` | Colour-coded console output |
 | `dialog` | Delegated to the registered driver |
 | `toast` | Delegated to the registered driver |
-| `assignValue` | Assigns a global JS variable via `eval()` |
+| `assignValue` | Assigns global JS variables (a name → value map, no `eval`) |
+
+`Engeen.executeCommands(response, allowed)` takes an optional list of command names. With it, only those run and the
+rest are dropped with a console warning. Use it for anything that is not the answer to your own request, such as a
+push channel (websocket, server-sent events), where whoever can publish would otherwise run code in the page:
+
+```js
+Engeen.executeCommands(message, ['html', 'toast', 'log']);   // script, echo, assignValue, includeScript… are ignored
+```
+
+`script`, `echo`, `includeScript` and `assignValue` run or load code or change globals; `dialog` callbacks are code
+too. Leave them out of the list. `Engeen.commandNames` has every command name.
 
 ### Errors and `Engeen.request.onError`
 

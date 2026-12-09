@@ -222,9 +222,14 @@ var Engeen = globalThis.Engeen ?? {
      */
     hasCommands: (obj) => {
         if (obj === null || typeof obj !== 'object' || Array.isArray(obj)) return false;
-        return ['echo', 'html', 'script', 'console_log', 'log', 'dialog', 'toast', 'assignValue', 'includeScript', 'includeCss']
-            .some((key) => typeof obj[key] !== 'undefined');
+        return Engeen.commandNames.some((key) => typeof obj[key] !== 'undefined');
     },
+
+    /**
+     * Every key of a response that is a command.
+     * @type {string[]}
+     */
+    commandNames: ['echo', 'html', 'script', 'console_log', 'log', 'dialog', 'toast', 'assignValue', 'includeScript', 'includeCss'],
 
     /**
      * URLs of the scripts/stylesheets already added by includeScript/includeCss
@@ -284,13 +289,48 @@ var Engeen = globalThis.Engeen ?? {
     },
 
     /**
+     * Assign a value to a global variable named by a dotted path (`config.theme`), creating the missing objects.
+     * The name must be plain identifiers separated by dots; `__proto__`, `constructor` and `prototype` are refused.
+     *
+     * @param {string} path
+     * @param {*} value
+     * @returns {void}
+     * @throws {Error} when the name is not allowed
+     */
+    assignGlobal: (path, value) => {
+        const names = String(path).split('.');
+        const forbidden = ['__proto__', 'constructor', 'prototype'];
+        if (!names.every((n) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(n) && !forbidden.includes(n))) {
+            throw new Error(`variable name not allowed: ${JSON.stringify(path)}`);
+        }
+        let target = globalThis;
+        for (const name of names.slice(0, -1)) {
+            if (target[name] === null || typeof target[name] !== 'object') target[name] = {};
+            target = target[name];
+        }
+        target[names[names.length - 1]] = value;
+    },
+
+    /**
      * Process the command object received from the server.
      * includeCss/includeScript assets are loaded first, so the html and
      * script commands of the same response can use them.
+     *
+     * With `allowed`, only those commands run and the others are dropped with a warning. Use it for anything
+     * that is not the answer to your own request, such as a push channel: `['html', 'toast', 'log']`.
+     * `script`, `echo`, `assignValue` and `includeScript` run code or load it, so leave them out there.
+     * Without it, every command runs.
+     *
      * @param {Object} response
+     * @param {string[]|null} [allowed] names of the commands that may run; null for all
      * @returns {Promise<void>} resolves when every command ran
      */
-    executeCommands: async (response) => {
+    executeCommands: async (response, allowed = null) => {
+        if (Array.isArray(allowed)) {
+            const dropped = Engeen.commandNames.filter((key) => typeof response[key] !== 'undefined' && !allowed.includes(key));
+            if (dropped.length > 0) Engeen.console.warning(`Commands not allowed here were ignored: ${dropped.join(', ')}`);
+            response = Object.fromEntries(Object.entries(response).filter(([key]) => !dropped.includes(key)));
+        }
         const d = Boolean(typeof DEBUG_FRONTEND !== 'undefined' ? DEBUG_FRONTEND : false);
         if (d) Engeen.console.debug('handling response', Engeen.redact(response));
 
@@ -402,21 +442,16 @@ var Engeen = globalThis.Engeen ?? {
             }
         }
 
-        // assignValue — assign a JS variable via eval
+        // assignValue — assign global variables; the value is data, it never runs as code
         if (typeof response.assignValue !== 'undefined') {
-            if (d) Engeen.console.debug('eval assignValue');
+            if (d) Engeen.console.debug('assignValue');
             commands++;
-            try {
-                const [varName, varValue] = Object.entries(response.assignValue)[0];
-                if (typeof varValue === 'object') {
-                    eval(`${varName} = ${JSON.stringify(varValue)};`);
-                } else if (typeof varValue === 'string') {
-                    eval(`${varName} = '${varValue}';`);
-                } else {
-                    eval(`${varName} = ${varValue};`);
+            for (const [varName, varValue] of Object.entries(response.assignValue)) {
+                try {
+                    Engeen.assignGlobal(varName, varValue);
+                } catch (e) {
+                    Engeen.console.error('Error processing assignValue', e.message);
                 }
-            } catch (e) {
-                Engeen.console.error('Error processing assignValue', e.message);
             }
         }
 
