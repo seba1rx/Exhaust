@@ -188,7 +188,13 @@ On readonly routes the lock is released **before the route middlewares and the c
 
 ## Multitenancy
 
+**Opt-in.** Nothing to configure or turn off in a single-company app: a model is only isolated when it uses one of the traits below, and without a tenant, queued jobs, log lines and idempotency keys carry none.
+
 `Tenancy\Tenant::set()`/`id()`/`require()`/`run($id, fn)`; the `ResolveTenant` middleware sets it from the session. Never take the tenant from the payload or the URL. Jobs capture it when pushed and the worker restores it. `Tenant::onChange(fn ($new, $previous))` is told every change.
+
+**Tenant from the logged-in user:** `Tenant::resolveUsing(fn (): ?int => Auth::companyId())` in `bootstrap.php`, asked whenever `set()`/`run()` did not decide. Queries it needs on tenant models go inside `withoutIsolation()`; `run(null)` still means none; `onChange` is not told about resolved tenants.
+
+**Without a model:** `Tenant::table('sales', $connection, $column)` is a query builder already filtered by the tenant (an `orWhere` can not widen it) with the same write guards; it throws if run under another tenant. Joined tables, subqueries, unions and an OR inside `whereRaw()` are not covered.
 
 **Tables with the tenant column:** `use BelongsToTenant;` (`const TENANT_COLUMN`, default `empresa_id`).
 - Reads are scoped (`WHERE table.empresa_id = ?`); with no tenant set the query **throws**, it never returns every company.
@@ -199,7 +205,7 @@ On readonly routes the lock is released **before the route middlewares and the c
   - bulk update/delete must have the tenant condition as a top-level AND (`withoutGlobalScopes()->update()` throws);
   - upsert, `insertUsing` (INSERT ... SELECT) and truncate are refused: use `updateOrCreate()`.
 - `Model::allTenants()` reads across tenants; writes through it are refused.
-- `belongsToMany` pivot writes (`attach`, `sync`, `detach`) require the owning model to resolve with its scope.
+- `belongsToMany` pivot writes (`attach`, `sync`, `detach`) require the owning model to resolve with its scope; the statement goes to the pivot table and only reaches the owning model's rows; the tenant column is added only if the pivot has it.
 
 **Child tables without the tenant column:** `use ScopedViaParent;` with `const TENANT_PARENT = 'branch'` (name of the belongsTo relation). The parent uses `BelongsToTenant` or `ScopedViaParent`, so isolation chains (desk → area → branch).
 - Reads: `whereHas(parent)`, fail-closed.
@@ -210,7 +216,7 @@ On readonly routes the lock is released **before the route middlewares and the c
 
 **Database-level guarantee** (`TenantSchema`, in migrations): `parentKey($table)` adds the unique `(id, empresa_id)` on the parent; `foreignKey($table, 'branch_id', 'branches')` adds the composite FK `(branch_id, empresa_id) → branches (id, empresa_id)`, so MySQL refuses a child of another tenant's parent. Run `crossTenantRows($db, 'orders', 'branch_id', 'branches')` first (it must be 0). `ON DELETE SET NULL` is refused (the tenant column is NOT NULL).
 
-Not covered: reads through `toBase()`/`getQuery()`, raw SQL and `DB::table()`. Cache, idempotency, rate limit and log keys with company data must carry the tenant. `bin/engeen tenancy:audit` lists models whose table has the column but no trait.
+Not covered: reads through `toBase()`/`getQuery()`, raw SQL and `DB::table()` (use `Tenant::table()`). Cache, idempotency, rate limit and log keys with company data must carry the tenant. `bin/engeen tenancy:audit` lists models whose table has the column but no trait.
 
 ---
 
@@ -276,7 +282,7 @@ src/
 ├── Security/                Crypt, Casts/, Redactor, HidesEncryptedAttributes, Password, LoginThrottle, Csrf, CredentialVersion
 ├── Session/                 ExhaustSessionAdmin, SessionReopenException
 ├── Support/                 Paths (base, config, storage, appDir), DriverManager, Process, ProcessResult
-├── Tenancy/                 Tenant, BelongsToTenant, TenantScope, TenantQueryBuilder, ScopedViaParent, ViaParentScope, ChildQueryBuilder, ParentScopedBelongsToMany, TenantSchema, ResolveTenant
+├── Tenancy/                 Tenant, BelongsToTenant, TenantScope, TenantQueryBuilder, TenantTableBuilder, ScopedViaParent, ViaParentScope, ChildQueryBuilder, ParentScopedBelongsToMany, TenantSchema, ResolveTenant
 ├── Testing/                 InteractsWithHttp, TestResponse, InteractsWithDatabase
 ├── TemplateEngine/Piston.php
 ├── Tools/                   CastingTool, StringTool, MinifyTool, ...

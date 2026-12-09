@@ -1132,6 +1132,8 @@ It runs on the `curl` extension, with no extra dependency. Use `Http::fake([...]
 
 ## Multitenancy
 
+Opt-in: a single-company app has nothing to configure or turn off. A model is isolated only when it uses `BelongsToTenant` or `ScopedViaParent`; without a tenant, queued jobs, log lines and idempotency keys carry none.
+
 ```php
 class Order extends Model
 {
@@ -1151,7 +1153,28 @@ Writes are guarded in the model's query builder, so they hold also for `Model::i
 - Updating or deleting an instance adds `AND empresa_id = <current>`: an instance forged with another company's id affects 0 rows.
 - A bulk update or delete without the tenant condition throws (`Order::query()->withoutGlobalScopes()->update(...)`), and so does any write through `allTenants()`.
 - `upsert()`, `insertUsing()` (INSERT ... SELECT) and `truncate()` are refused: `ON DUPLICATE KEY` could overwrite another company's row. Use `updateOrCreate()`.
-- `belongsToMany` pivot writes (`attach`, `sync`, `detach`) need an owning model that resolves with its scope.
+- `belongsToMany` pivot writes (`attach`, `sync`, `detach`) need an owning model that resolves with its scope. They write to the pivot table itself, only on the owning model's rows (also through `newPivotStatement()` or `orWherePivot()`); the tenant column is added only when the pivot has it.
+
+### Where the tenant comes from
+
+Set it with `Tenant::set()`, `Tenant::run()` or the `ResolveTenant` middleware, or tell exhaust once where to ask:
+
+```php
+// bootstrap.php
+Tenant::resolveUsing(fn (): ?int => Auth::companyId());
+```
+
+The resolver is asked on every use while `set()`/`run()` did not decide, so it follows a login or logout in the same request. If you cache, key it by the logged-in user: a plain `static` cache keeps the previous company in a long-running process. If it reads tenant models, wrap that read in `Tenant::withoutIsolation()`. `run(null)` still means "no tenant", and `onChange` listeners are not told about resolved tenants.
+
+### Queries without a model
+
+```php
+Tenant::table('sales')->where('status', 'open')->orWhere('total', 0)->get();
+// WHERE (sales.empresa_id = ? AND status = ? OR total = ?) AND sales.empresa_id = ?
+Tenant::table('sales', 'erp', 'company_id');     // connection and tenant column
+```
+
+It throws without a tenant, writes are guarded like a model's, and it throws if run under another tenant than the one it was built for. Joined tables, subqueries, unions and an OR inside `whereRaw()` are not covered.
 
 ### Child tables
 
@@ -1196,7 +1219,7 @@ TenantSchema::foreignKey($table, 'branch_id', 'branches');         // (branch_id
 
 Composite keys add indexes: if `EXPLAIN` shows `index_merge` / `intersect` on a locking query, add the composite index it needs or turn it off for the connection (`SET SESSION optimizer_switch='index_merge_intersection=off'`).
 
-Not covered: reads through `toBase()`/`getQuery()`, raw SQL and `DB::table()`.
+Not covered: reads through `toBase()`/`getQuery()`, raw SQL and `DB::table()` (use `Tenant::table()`).
 
 `Tenant::onChange(fn ($new, $previous) => ...)` is called every time the current tenant changes (`set`, `run` on entry and exit, `clear`), e.g. to give the database session the tenant for row level security. Register it once at bootstrap.
 ## Encryption and secrets

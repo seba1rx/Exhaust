@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Exhaust\Tenancy;
 
+use Illuminate\Database\Capsule\Manager as Capsule;
+use Illuminate\Database\Query\Builder;
+
 /**
  * The tenant (company/empresa) the current request or job works for.
  *
@@ -41,6 +44,15 @@ final class Tenant
      */
     private static int $suspended = 0;
 
+    /** @var (\Closure(): (int|string|null))|null source of the tenant while none is set */
+    private static ?\Closure $resolver = null;
+
+    /** @var bool true while set() or run() decide the tenant, even if they decided "none" */
+    private static bool $explicit = false;
+
+    /** @var bool true while the resolver runs, so a query inside it does not call it again */
+    private static bool $resolving = false;
+
     /**
      * Sets the current tenant.
      *
@@ -49,7 +61,7 @@ final class Tenant
      */
     public static function set(int|string|null $id): void
     {
-        self::switchTo($id, revertOnFailure: true);
+        self::switchTo($id, $id !== null, revertOnFailure: true);
     }
 
     /**
@@ -59,7 +71,16 @@ final class Tenant
      */
     public static function id(): int|string|null
     {
-        return self::$id;
+        if (self::$explicit || self::$resolver === null || self::$resolving) {
+            return self::$id;
+        }
+        self::$resolving = true;
+        try {
+            $id = (self::$resolver)();
+        } finally {
+            self::$resolving = false;
+        }
+        return $id === '' ? null : $id;
     }
 
     /**
@@ -69,7 +90,7 @@ final class Tenant
      */
     public static function has(): bool
     {
-        return self::$id !== null;
+        return self::id() !== null;
     }
 
     /**
@@ -80,10 +101,11 @@ final class Tenant
      */
     public static function require(): int|string
     {
-        if (self::$id === null) {
+        $id = self::id();
+        if ($id === null) {
             throw new TenantNotResolvedException('No tenant is set for this request/job');
         }
-        return self::$id;
+        return $id;
     }
 
     /**
@@ -94,7 +116,7 @@ final class Tenant
     public static function clear(): void
     {
         self::$suspended = 0;
-        self::switchTo(null, revertOnFailure: false);
+        self::switchTo(null, false, revertOnFailure: false);
     }
 
     /**
@@ -127,6 +149,45 @@ final class Tenant
     }
 
     /**
+     * Registers where the tenant comes from when set() and run() did not decide one, typically
+     * the logged-in user: it is asked on every use, so it follows a login or logout in the
+     * same request. Keep it cheap, but key any cache by the logged-in user: a plain static cache
+     * keeps the previous company in a long-running process. Queries it needs on tenant models go
+     * inside withoutIsolation(). run(null) still means "no tenant"; set(null) and clear()
+     * give the decision back to the resolver. onChange() listeners are not told about
+     * tenants that come from the resolver.
+     *
+     * @param (callable(): (int|string|null))|null $resolver null removes it
+     * @return void replaces the resolver
+     */
+    public static function resolveUsing(?callable $resolver): void
+    {
+        self::$resolver = $resolver === null ? null : \Closure::fromCallable($resolver);
+    }
+
+    /**
+     * Query builder of a table with the tenant column, already filtered by the current tenant,
+     * for code that does not go through a model. Writes are guarded like a tenant model's.
+     * Not covered: other tables joined or used in subqueries, unions, and an OR written inside
+     * whereRaw().
+     *
+     * @param string $table table name, "name as alias" allowed
+     * @param string|null $connection Capsule connection name; null is the default one
+     * @param string|null $column tenant column; null is TenantScope::$defaultColumn
+     * @return \Illuminate\Database\Query\Builder
+     * @throws TenantNotResolvedException without a tenant, unless isolation is suspended
+     */
+    public static function table(string $table, ?string $connection = null, ?string $column = null): Builder
+    {
+        $db = Capsule::connection($connection);
+        $query = new TenantTableBuilder($db, $db->getQueryGrammar(), $db->getPostProcessor(), $column ?? TenantScope::$defaultColumn);
+        $query->from($table);
+        if (!self::isolationSuspended()) {
+            $query->restrictTo(self::require());
+        }
+        return $query;
+    }
+    /**
      * Changes the current tenant and tells the listeners.
      *
      * @param int|string|null $id
@@ -134,9 +195,12 @@ final class Tenant
      * @return void $id is current (or the previous one, after a failure with revert)
      * @throws \Throwable what a listener threw
      */
-    private static function switchTo(int|string|null $id, bool $revertOnFailure): void
+    private static function switchTo(int|string|null $id, bool $explicit, bool $revertOnFailure): void
     {
         $previous = self::$id;
+        $wasExplicit = self::$explicit;
+        // before the early return and before telling: listeners read id()
+        self::$explicit = $explicit;
         if ($id === $previous && !self::$outOfStep) {
             return;
         }
@@ -150,6 +214,7 @@ final class Tenant
         self::$outOfStep = true;
         if ($revertOnFailure) {
             self::$id = $previous;
+            self::$explicit = $wasExplicit;
             // bring back those that did follow the change
             self::tell($previous, $id);
         }
@@ -190,14 +255,15 @@ final class Tenant
     public static function run(int|string|null $id, callable $callback): mixed
     {
         $previous = self::$id;
+        $wasExplicit = self::$explicit;
         $suspended = self::$suspended;
-        self::switchTo($id, revertOnFailure: true);
+        self::switchTo($id, true, revertOnFailure: true);
         self::$suspended = 0;
         try {
             return $callback();
         } finally {
             self::$suspended = $suspended;
-            self::switchTo($previous, revertOnFailure: false);
+            self::switchTo($previous, $wasExplicit, revertOnFailure: false);
         }
     }
 

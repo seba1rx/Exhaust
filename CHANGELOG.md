@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.6.0 (2026-12-08)
+
+### Security
+
+- **Child tables (`ScopedViaParent`): a bulk update or delete could reach another tenant's rows** if its conditions used `orWhereNot()` or an OR inside `whereRaw()`. The caller's conditions are now always grouped. (1.1.0 to 1.5.2.)
+- A custom pivot model (`using()`) could write a row for another owner through the extra attributes of `attach`/`updateExistingPivot`; it now throws.
+
+### Added
+
+- **`Tenant::resolveUsing()`**: a source for the tenant, e.g. the logged-in user, asked while `set()`/`run()` did not decide one.
+- **`Tenant::table($table, $connection, $column)`**: a query builder filtered by the tenant, for code without a model, with the same write guards.
+
+### Fixed
+
+- **`belongsToMany` from a tenant model to another tenant model** put the tenant column in the pivot insert, and `detach` threw. **To a child model** (`ScopedViaParent`), `attach` and `detach` threw. Pivot statements now go to the pivot table, only on the owning model's rows, with the tenant column only if the pivot has it.
+
+### Changed — check when upgrading
+
+- `newPivotStatement()` of a tenant model's `belongsToMany`/`morphToMany` now requires an owning model of the current tenant.
+- A resolver that throws is ignored by log lines; everywhere else the exception comes out.
+
 ## 1.5.2 (2026-12-08)
 
 ### Fixed

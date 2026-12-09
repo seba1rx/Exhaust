@@ -36,7 +36,7 @@ class TenantQueryBuilder extends Builder
         ConnectionInterface $connection,
         ?Grammar $grammar = null,
         ?Processor $processor = null,
-        private readonly string $tenantColumn = 'empresa_id',
+        protected readonly string $tenantColumn = 'empresa_id',
     ) {
         parent::__construct($connection, $grammar, $processor);
     }

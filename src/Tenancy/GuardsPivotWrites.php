@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Exhaust\Tenancy;
 
+use Illuminate\Database\Eloquent\Relations\MorphToMany;
+
 /**
  * Pivot writes of a tenant model's many-to-many relations: before attach, detach or
  * updateExistingPivot (and so sync, syncWithoutDetaching, toggle) the owning model must
@@ -23,6 +25,12 @@ trait GuardsPivotWrites
     public function attach($ids, array $attributes = [], $touch = true)
     {
         $this->assertOwnParent();
+        $this->refuseOtherOwner($attributes);
+        foreach (is_array($ids) ? $ids : [] as $perId) {
+            if (is_array($perId)) {
+                $this->refuseOtherOwner($perId);
+            }
+        }
         parent::attach($ids, $attributes, $touch);
     }
 
@@ -45,7 +53,58 @@ trait GuardsPivotWrites
     public function updateExistingPivot($id, array $attributes, $touch = true)
     {
         $this->assertOwnParent();
+        $this->refuseOtherOwner($attributes);
         return parent::updateExistingPivot($id, $attributes, $touch);
+    }
+
+    /**
+     * A statement on the pivot table itself, tied to the owning model (see PivotQueryBuilder).
+     * Laravel derives it from the related model's builder, which would add the tenant column to
+     * a pivot that does not have it, or refuse the table.
+     *
+     * @return \Illuminate\Database\Query\Builder
+     * @throws \RuntimeException when the owning model is not the current tenant's
+     */
+    public function newPivotStatement()
+    {
+        $db = $this->query->getQuery()->getConnection();
+        if (Tenant::isolationSuspended()) {
+            return $db->query()->from($this->table);
+        }
+        $this->assertOwnParent();
+
+        $owner = [$this->foreignPivotKey => $this->parent->getAttribute($this->parentKey)];
+        if ($this instanceof MorphToMany) {
+            $owner[$this->getMorphType()] = $this->getMorphClass();
+        }
+        $column = TenantScope::columnFor(method_exists($this->related, 'getTenantColumn') ? $this->related : $this->parent);
+        if (TenantSchema::hasColumn($db, $this->table, $column)) {
+            $owner[$column] = Tenant::require();
+        }
+        return new PivotQueryBuilder($db, $db->getQueryGrammar(), $db->getPostProcessor(), $this->table, $owner);
+    }
+    /**
+     * The extra attributes of a pivot row may not point it at another owner. Needed because
+     * a custom pivot model (using()) writes without newPivotStatement().
+     *
+     * @param array<string, mixed> $attributes
+     * @return void
+     * @throws \RuntimeException
+     */
+    private function refuseOtherOwner(array $attributes): void
+    {
+        if (Tenant::isolationSuspended()) {
+            return;
+        }
+        $owner = [$this->foreignPivotKey => $this->parent->getAttribute($this->parentKey)];
+        if ($this instanceof MorphToMany) {
+            $owner[$this->getMorphType()] = $this->getMorphClass();
+        }
+        foreach ($owner as $column => $value) {
+            if (array_key_exists($column, $attributes) && !Tenant::same($attributes[$column], $value)) {
+                throw new \RuntimeException("Pivot write: a row does not belong to the owning model ({$column})");
+            }
+        }
     }
 
     /**

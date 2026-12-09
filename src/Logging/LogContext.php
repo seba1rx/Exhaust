@@ -75,8 +75,14 @@ final class LogContext
     public static function all(): array
     {
         $fields = self::$fields;
-        if (Tenant::has()) {
-            $fields['tenant'] = Tenant::id();
+        try {
+            $tenant = Tenant::id();
+        } catch (\Throwable) {
+            // a failing resolver must not break logging, nor hide the error being logged
+            $tenant = null;
+        }
+        if ($tenant !== null) {
+            $fields['tenant'] = $tenant;
         }
         return $fields;
     }

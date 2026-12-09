@@ -28,6 +28,31 @@ use Illuminate\Database\Schema\Blueprint;
  */
 final class TenantSchema
 {
+    /** @var array<string, bool> answers of hasColumn() */
+    private static array $columns = [];
+
+    /**
+     * Schema::hasColumn() asked once per connection, table and column.
+     *
+     * @param ConnectionInterface $db
+     * @param string $table
+     * @param string $column
+     * @return bool
+     */
+    public static function hasColumn(ConnectionInterface $db, string $table, string $column): bool
+    {
+        $key = implode('|', [$db->getName(), $db->getDatabaseName(), $db->getTablePrefix(), $table, $column]);
+        return self::$columns[$key] ??= $db->getSchemaBuilder()->hasColumn($table, $column);
+    }
+
+    /**
+     * @return void drops the cached answers of hasColumn()
+     */
+    public static function forgetColumns(): void
+    {
+        self::$columns = [];
+    }
+
     /**
      * Adds the unique index a composite FK needs on the parent.
      *

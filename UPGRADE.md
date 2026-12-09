@@ -2,6 +2,11 @@
 
 Checklists for apps that consume `seba1rx/exhaust`. Details of each change are in [CHANGELOG.md](CHANGELOG.md).
 
+## 1.5.2 → 1.6.0
+
+- [ ] `composer update seba1rx/exhaust`. Apps without tenants have nothing else to do.
+- [ ] Code that writes through `$model->relation()->newPivotStatement()` on a tenant model: the owning model must be the current tenant's.
+
 ## 1.5.1 → 1.5.2
 
 - [ ] `composer update seba1rx/exhaust`. Nothing to change.

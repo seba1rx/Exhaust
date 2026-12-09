@@ -217,6 +217,21 @@ final class WriteGuardsSqlTest extends TestCase
         $this->assertThrows(fn () => SqlArea::query()->toBase()->from('other')->delete(), 'builder used on another table');
     }
 
+    public function test_child_writes_can_not_escape_with_or_not_or_raw_or(): void
+    {
+        Tenant::set(1);
+        $sql = $this->sql(function (): void {
+            SqlArea::query()->withoutGlobalScopes()->where('id', 1)->orWhereNot('id', 2)->delete();
+            SqlArea::query()->withoutGlobalScopes()->whereRaw('a = 1 or b = 1')->delete();
+        });
+
+        $own = '`areas`.`branch_id` in (select `branches`.`id` from `branches` where `branches`.`empresa_id` = 1)';
+        $this->assertSame([
+            "delete from `areas` where (`id` = 1 or not `id` = 2) and {$own}",
+            "delete from `areas` where (a = 1 or b = 1) and {$own}",
+        ], $sql);
+    }
+
     public function test_child_without_parent_relation_fails_loudly(): void
     {
         Tenant::set(1);

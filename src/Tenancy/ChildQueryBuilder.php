@@ -261,14 +261,8 @@ class ChildQueryBuilder extends Builder
         if ($this->scopedAt === count($this->wheres)) {
             return;
         }
-        $group = $this->scopedAt !== null;
-        foreach ($this->wheres as $where) {
-            if (($where['boolean'] ?? 'and') === 'or') {
-                $group = true;
-                break;
-            }
-        }
-        if ($group && $this->wheres !== []) {
+        // always grouped: an "or", "or not" or an OR inside whereRaw() would escape the parent condition
+        if ($this->wheres !== []) {
             $earlier = $this->forNestedWhere();
             $earlier->wheres = $this->wheres;
             $earlier->bindings['where'] = $this->bindings['where'];
