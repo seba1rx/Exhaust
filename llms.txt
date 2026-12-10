@@ -136,7 +136,7 @@ The app's NotFound controller is configurable with `Router::setNotFoundControlle
 ## Security and login
 
 - `Security\Password`: `hash()` (bcrypt, cost 12), `verify()`, `needsRehash()`. Passwords over 72 bytes are refused (`hash()` throws, `verify()` returns false) instead of being truncated by bcrypt.
-- `Security\LoginThrottle(maxAttempts, decaySeconds, maxPerIp?, scope, store?)`: `attempt($identifier, $ip)` counts the attempt **before** the password check and returns `null` when blocked (so N concurrent requests verify at most N passwords); call `->succeeded()` on the returned `LoginAttempt` after a valid login. Keys are hashed; a block never extends itself. `retryAfter()`, `clear()`.
+- `Security\LoginThrottle(maxAttempts, decaySeconds, maxPerIp?, scope, store?, maxPerIdentifier?)`: `attempt($identifier, $ip)` counts the attempt **before** the password check and returns `null` when blocked (so N concurrent requests verify at most N passwords); call `->succeeded()` on the returned `LoginAttempt` after a valid login. Keys are hashed; a block never extends itself. `retryAfter()`, `clear($identifier, $ip)`, `clearIdentifier($identifier)` (every IP). `maxPerIdentifier` (default off) stops attacks spread over many IPs, but lets anyone block a user, so keep it high. With several hosts pass `store: new Cache\DatabaseCache()` (`DatabaseCache::createTable($schema)`, `prune()`; atomic `add()`/`increment()`, a `CacheBlueprint` usable with `Cache::use()`).
 - `Http\ClientIp::of($request)` / `Request::clientIp()`: the right-most hop that is not a trusted proxy; `ClientIp::bucket()` groups IPv6 by /64 (used by `RateLimit`).
 - CSRF: `Security\Csrf::token()` (kept in the session; throws without one), `rotate()`, `metaTag()`. The `VerifyCsrfToken` middleware (alias `csrf`) or `request.csrf = true` (every SPA route) answer **419** when the `X-CSRF-Token` header (or `_token` field) does not match on POST/PUT/PATCH/DELETE. `engeen.js` sends the header from `<meta name="csrf-token">`; `Engeen.setCsrfToken()` after a rotation.
 - `Security\CredentialVersion::remember($version)` at login and the `RequireCredentialVersion(fn ($userId) => $currentVersion)` middleware (the resolver may also be a `'Class::staticMethod'` string or an invocable class name; in route specs: `'credentials:App\Models\User::currentCredentialVersion'`): sessions opened before a password change (or of a deleted user) are terminated with a 401.
@@ -231,7 +231,7 @@ Not covered: reads through `toBase()`/`getQuery()`, raw SQL and `DB::table()` (u
 | `ReleasableSessionBlueprint` | `ExhaustSessionAdmin` |
 | `ErrorRendererBlueprint` | `Exceptions/Renderers/{Json,Text,Commands,Html}ErrorRenderer` |
 | `TemplateBlueprint` | `TwigFacade`, `PistonFacade`, `SmartyFacade`, `BladeFacade`, `PlatesFacade` |
-| `CacheBlueprint` | `FileCache`, `ArrayCache` |
+| `CacheBlueprint` | `FileCache`, `ArrayCache`, `DatabaseCache` |
 | `QueueBlueprint` | `DatabaseQueue`, `MemoryQueue` |
 | `IdempotencyBlueprint`, `ReplayableIdempotencyBlueprint` | `CacheIdempotencyStore`, `DatabaseIdempotencyStore` |
 | `ResponseBlueprint` | implemented by the app's own response class, not by `Commands`, which is static |
@@ -261,7 +261,7 @@ src/
 ├── App.php                  singleton (app()); init(), run(), handle()
 ├── bootstrap.php            reference bootstrap (the app ships its own)
 ├── globalScopeFunctions.php clog() (writes to PHP's error log, not the browser), config()
-├── Cache/                   FileCache, ArrayCache, Cache (default store)
+├── Cache/                   FileCache, ArrayCache, DatabaseCache, Cache (default store)
 ├── Config/                  Env, Config, MissingEnvironmentException
 ├── Console/                 Kernel, Command, Commands/ (queue, schedule, migrate, route, make, config, tenancy)
 ├── Contracts/               interfaces (*Blueprint)

@@ -107,6 +107,94 @@ final class AuthHardeningTest extends TestCase
         $this->assertNull($throttle->attempt('c', '203.0.113.9'), 'same IP, any identifier');
     }
 
+    public function test_per_identifier_limit_stops_attempts_from_many_ips(): void
+    {
+        $throttle = new LoginThrottle(maxAttempts: 5, decaySeconds: 60, store: new ArrayCache(), maxPerIdentifier: 8);
+
+        $allowed = 0;
+        for ($i = 1; $i <= 50; $i++) {
+            $allowed += $throttle->attempt($i % 2 ? 'Ana ' : 'ana', "203.0.113.{$i}") !== null ? 1 : 0;
+        }
+
+        $this->assertSame(8, $allowed);
+        $this->assertGreaterThan(0, $throttle->retryAfter('ana', '198.51.100.1'), 'blocked from an IP never seen');
+        $this->assertNotNull($throttle->attempt('bea', '203.0.113.1'), 'other identifiers are not affected');
+    }
+
+    public function test_per_identifier_limit_does_not_count_successful_logins(): void
+    {
+        $throttle = new LoginThrottle(maxAttempts: 5, decaySeconds: 60, store: new ArrayCache(), maxPerIdentifier: 3);
+
+        for ($i = 0; $i < 10; $i++) {
+            $attempt = $throttle->attempt('ana', '203.0.113.9');
+            $this->assertNotNull($attempt, "login {$i}");
+            $attempt->succeeded();
+        }
+    }
+
+    public function test_a_success_does_not_forget_the_failures_of_other_ips(): void
+    {
+        $throttle = new LoginThrottle(maxAttempts: 5, decaySeconds: 60, store: new ArrayCache(), maxPerIdentifier: 3);
+
+        $throttle->attempt('ana', '203.0.113.1');
+        $throttle->attempt('ana', '203.0.113.2');
+        $throttle->attempt('ana', '198.51.100.1')->succeeded();
+
+        $this->assertNotNull($throttle->attempt('ana', '203.0.113.3'));
+        $this->assertNull($throttle->attempt('ana', '203.0.113.4'));
+    }
+
+    public function test_an_attempt_blocked_by_one_limit_counts_in_none(): void
+    {
+        $throttle = new LoginThrottle(maxAttempts: 2, decaySeconds: 60, maxPerIp: 10, store: new ArrayCache(), maxPerIdentifier: 4);
+        $throttle->attempt('ana', '203.0.113.1');
+        $throttle->attempt('ana', '203.0.113.1');
+        for ($i = 0; $i < 10; $i++) {
+            $this->assertNull($throttle->attempt('ana', '203.0.113.1'));
+        }
+
+        $this->assertNotNull($throttle->attempt('ana', '203.0.113.2'));
+        $this->assertNotNull($throttle->attempt('ana', '203.0.113.2'));
+        $this->assertNull($throttle->attempt('ana', '203.0.113.3'), 'four allowed attempts reached the identifier limit');
+    }
+
+    public function test_clear_identifier_unblocks_every_ip(): void
+    {
+        $throttle = new LoginThrottle(maxAttempts: 2, decaySeconds: 60, store: new ArrayCache(), maxPerIdentifier: 4);
+        foreach (['203.0.113.1', '203.0.113.2'] as $ip) {
+            $throttle->attempt('ana', $ip);
+            $throttle->attempt('ana', $ip);
+        }
+        $throttle->attempt('bea', '203.0.113.1');
+        $throttle->attempt('bea', '203.0.113.1');
+        $this->assertNull($throttle->attempt('ana', '203.0.113.1'));
+
+        $throttle->clearIdentifier(' ANA');
+
+        foreach (['203.0.113.1', '203.0.113.2'] as $ip) {
+            $this->assertSame(0, $throttle->retryAfter('ana', $ip));
+            $this->assertNotNull($throttle->attempt('ana', $ip));
+        }
+        $this->assertNull($throttle->attempt('bea', '203.0.113.1'), 'other identifiers stay blocked');
+
+        // the limit works again after clearing, and can be cleared again
+        $throttle->attempt('ana', '203.0.113.1');
+        $this->assertNull($throttle->attempt('ana', '203.0.113.1'));
+        $throttle->clearIdentifier('ana');
+        $this->assertNotNull($throttle->attempt('ana', '203.0.113.1'));
+    }
+
+    public function test_clear_identifier_works_without_a_per_identifier_limit(): void
+    {
+        $throttle = new LoginThrottle(maxAttempts: 1, decaySeconds: 60, store: new ArrayCache());
+        $throttle->attempt('ana', '203.0.113.1');
+        $this->assertNull($throttle->attempt('ana', '203.0.113.1'));
+
+        $throttle->clearIdentifier('ana');
+
+        $this->assertNotNull($throttle->attempt('ana', '203.0.113.1'));
+    }
+
     public function test_concurrent_attempts_never_verify_more_than_the_limit(): void
     {
         $dir = sys_get_temp_dir() . '/exhaust-throttle-' . bin2hex(random_bytes(4));

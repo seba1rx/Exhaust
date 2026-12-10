@@ -4,6 +4,9 @@
 
 ### Added
 
+- **`LoginThrottle(maxPerIdentifier: …)`**: a limit per identifier across every IP, for attacks spread over many addresses (without it, 500 addresses could try 2500 passwords on one user). Off by default.
+- **`LoginThrottle::clearIdentifier($identifier)`**: unblocks a user from every IP.
+- **`Exhaust\Cache\DatabaseCache`**: a cache in an SQL table, to share login limits and the rest of the cache between hosts. Tested on MySQL.
 - **`request.text_fields`**: fields whose strings the payload never casts, at any depth (exact names or prefixes ending in `*`). Until now a nested value such as `items[0].code = "1.10"` arrived as `1.1`; `rawString()` only reaches top-level fields. Empty by default: nothing changes unless you declare fields.
 
 ## 1.7.0 (2026-12-09)
