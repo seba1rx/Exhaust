@@ -2,6 +2,20 @@
 
 Checklists for apps that consume `seba1rx/exhaust`. Details of each change are in [CHANGELOG.md](CHANGELOG.md).
 
+## 1.7.0 → 1.8.0
+
+- [ ] `composer update seba1rx/exhaust`.
+- [ ] Models used as a parent by `ScopedViaParent` with a text primary key (UUID, code): declare `protected $keyType = 'string';`. Without it their keys are now refused.
+- [ ] Apps with such text keys: check whether the flaw could have been used. A child table has no tenant column, so a bad row can not be told apart by itself; what made it possible is a parent whose key is all digits (`victim`) while another tenant has a key with the same numeric value (`other`). Without such a pair nothing could happen; with one, review the child rows under `victim`:
+
+  ```sql
+  -- parents(code, tenant_id): use your parent table and columns
+  SELECT victim.code, victim.tenant_id, other.code, other.tenant_id
+  FROM parents victim
+  JOIN parents other ON other.tenant_id <> victim.tenant_id AND other.code + 0 = victim.code + 0
+  WHERE victim.code REGEXP '^[0-9]+$';
+  ```
+
 ## 1.6.1 → 1.7.0
 
 - [ ] `composer update seba1rx/exhaust -W` (it brings `seba1rx/sessionadmin` 3.1.0) and publish the new `resources/js/engeen.js` in the app (the `assignValue` fix is in the client).

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Security
+
+- **`ScopedViaParent` with a text parent key let one tenant write under another tenant's parent** (since 1.3.0). A key of digits was turned into an integer to look the parent up, but stored as sent: with an own parent `'7'` and a foreign `'007'`, inserting `'007'` passed the check (MySQL compares a text column with a number numerically) and the row ended up in the other tenant, and an own row could be moved there. Text keys are now compared exactly as they are stored. Apps whose parents have integer keys were not affected.
+
+### Changed — check when upgrading
+
+- A parent with an integer primary key only accepts integers and digit strings. `"5abc"` or `"5e2"` are now refused with a `RuntimeException`; before, MySQL rejected them in strict mode and converted them otherwise.
+- A parent model with a text primary key must declare `protected $keyType = 'string';` (Eloquent's default is `int`), or its keys are refused.
+
 ### Added
 
 - **`LoginThrottle(maxPerIdentifier: …)`**: a limit per identifier across every IP, for attacks spread over many addresses (without it, 500 addresses could try 2500 passwords on one user). Off by default.

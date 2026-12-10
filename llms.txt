@@ -210,7 +210,7 @@ On readonly routes the lock is released **before the route middlewares and the c
 
 **Child tables without the tenant column:** `use ScopedViaParent;` with `const TENANT_PARENT = 'branch'` (name of the belongsTo relation). The parent uses `BelongsToTenant` or `ScopedViaParent`, so isolation chains (desk → area → branch).
 - Reads: `whereHas(parent)`, fail-closed.
-- Writes (`ChildQueryBuilder`): update/delete get `fk IN (SELECT key FROM parent <scoped>)` added to the statement itself, so another tenant's rows are 0 rows; inserts and FK changes require a parent of the current tenant; upsert, `insertUsing` and truncate are refused.
+- Writes (`ChildQueryBuilder`): update/delete get `fk IN (SELECT key FROM parent <scoped>)` added to the statement itself, so another tenant's rows are 0 rows; inserts and FK changes require a parent of the current tenant; upsert, `insertUsing` and truncate are refused. A parent with a text primary key must declare `$keyType = 'string'`; an integer key takes only integers or digit strings.
 - Never read or write a child by its id alone: resolve the parent with its scope first.
 
 **Deliberate cross-tenant work** (provisioning, maintenance, reports): `Tenant::withoutIsolation(fn () => ..., 'reason')` suspends scopes and guards; the reason is mandatory, so every bypass can be found.

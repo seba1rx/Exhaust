@@ -1219,7 +1219,7 @@ class Area extends Model
 }
 ```
 
-Reads become `whereHas('branch')`, and the parent may itself use `ScopedViaParent` (desk → area → branch). Updates and deletes get `branch_id IN (branches of the current tenant)` added to the statement itself, so another company's rows are 0 rows even through a forged parent or `withoutGlobalScopes()`. Inserts and FK changes require a parent of the current tenant. Never read or write a child by its id alone: resolve the parent first.
+Reads become `whereHas('branch')`, and the parent may itself use `ScopedViaParent` (desk → area → branch). Updates and deletes get `branch_id IN (branches of the current tenant)` added to the statement itself, so another company's rows are 0 rows even through a forged parent or `withoutGlobalScopes()`. Inserts and FK changes require a parent of the current tenant. A parent with a text key (UUID, code) must declare `$keyType = 'string'`. Never read or write a child by its id alone: resolve the parent first.
 
 ### Deliberate cross-tenant work
 

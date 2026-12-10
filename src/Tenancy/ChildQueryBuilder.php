@@ -19,8 +19,9 @@ use Illuminate\Database\Query\Processors\Processor;
  * - update/updateFrom/delete (and increment, decrement, forceDelete): `fk IN (SELECT key
  *   FROM parent <with scope>)` is added TO THE STATEMENT, atomically: another tenant's
  *   rows are 0 rows. A new FK value must resolve with scope.
- * - insert/insertOrIgnore/insertGetId: every row needs the FK as a strict integer (or
- *   string key) that resolves with scope.
+ * - insert/insertOrIgnore/insertGetId: every row needs the FK, of the parent key's type,
+ *   that resolves with scope: an integer key takes integers or digit strings; a text key
+ *   is compared exactly as it will be stored ('007' is not '7').
  * - upsert, insertUsing, insertOrIgnoreUsing, truncate: always refused.
  * - Using the builder on another table (`->from('other')`) is refused.
  *
@@ -297,22 +298,37 @@ class ChildQueryBuilder extends Builder
     }
 
     /**
-     * Validates a parent key: an integer, a digit string or a non-empty string; never null or an Expression.
+     * Validates a parent key and returns it in the form to look the parent up with, which must
+     * match what the database stores. An integer primary key takes integers and digit strings.
+     * Any other key stays text: MySQL compares a text column with a number numerically, so
+     * turning '007' into 7 would find the own parent '7' and store another tenant's '007'.
      *
      * @param mixed $value
      * @param string $operation
      * @return int|string
-     * @throws \RuntimeException
+     * @throws \RuntimeException for null, an Expression, another type, or text for an integer key
      */
-    private static function parentKey(mixed $value, string $operation): int|string
+    private function parentKey(mixed $value, string $operation): int|string
     {
+        $relation = $this->relation();
+        $parent = $relation->getRelated();
+        // the type of a referenced column that is not the primary key is unknown: compare it as text
+        $integerKey = $relation->getOwnerKeyName() === $parent->getKeyName() && in_array($parent->getKeyType(), ['int', 'integer'], true);
+
+        if ($integerKey) {
+            if (is_int($value)) {
+                return $value;
+            }
+            if (is_string($value) && preg_match('/^[0-9]+$/D', $value) === 1) {
+                return (int) $value;
+            }
+            throw new \RuntimeException("{$operation}: the parent key must be an integer");
+        }
+
         if (is_int($value)) {
-            return $value;
+            return (string) $value;
         }
-        if (is_string($value) && preg_match('/^[0-9]+$/', $value) === 1) {
-            return (int) $value;
-        }
-        if (is_string($value) && $value !== '' && preg_match('/^[A-Za-z0-9_-]+$/', $value) === 1) {
+        if (is_string($value) && preg_match('/^[A-Za-z0-9_-]+$/D', $value) === 1) {
             return $value;
         }
         throw new \RuntimeException("{$operation}: the parent key must be an integer or an identifier string");
@@ -352,7 +368,7 @@ class ChildQueryBuilder extends Builder
             if (!is_array($row) || !array_key_exists($fk, $row) || $row[$fk] === null || $row[$fk] === '') {
                 throw new \RuntimeException("{$operation}: every row needs the parent key ({$fk})");
             }
-            $keys[] = self::parentKey($row[$fk], $operation);
+            $keys[] = $this->parentKey($row[$fk], $operation);
         }
         $this->requireParents($keys, $operation);
     }
@@ -369,7 +385,7 @@ class ChildQueryBuilder extends Builder
     {
         foreach ($values as $column => $value) {
             if ($this->isFk($column)) {
-                $this->requireParents([self::parentKey($value, $operation)], $operation);
+                $this->requireParents([$this->parentKey($value, $operation)], $operation);
             }
         }
     }
