@@ -80,6 +80,63 @@ final class RequestConfigTest extends TestCase
         $this->assertSame(['note' => '', 'warnings' => []], $out);
     }
 
+    public function test_text_fields_keep_the_exact_string_at_any_depth(): void
+    {
+        $out = self::withApp(['request' => ['text_fields' => ['rut', 'codigo*', 'tags']]], <<<'PHP'
+            $request = Exhaust\Request\Request::create('POST', '/x', [], [
+                'rut' => '12345678',
+                'qty' => '3',
+                'items' => [['codigo' => '1.10', 'codigo_alt' => 'TRUE', 'sku_codigo' => '5', 'price' => '1.50']],
+                'tags' => ['10', '2.50'],
+            ]);
+            $out['payload'] = $request->payloadAsArray();
+            PHP);
+
+        $this->assertSame([
+            'rut' => '12345678',
+            'qty' => 3,
+            'items' => [['codigo' => '1.10', 'codigo_alt' => 'TRUE', 'sku_codigo' => 5, 'price' => 1.5]],
+            'tags' => ['10', '2.50'],
+        ], $out['payload']);
+    }
+
+    public function test_text_fields_apply_to_form_variables_and_set_to_payload(): void
+    {
+        $out = self::withApp(['request' => ['text_fields' => ['code']]], <<<'PHP'
+            $request = new Exhaust\Request\Request(['REQUEST_METHOD' => 'POST', 'HTTP_HOST' => 'x'], '', ['code' => '42', 'lines' => [['code' => 'false', 'n' => '1']]]);
+            $out['form'] = $request->payloadAsArray();
+            $request->setToPayload('code', '9');
+            $out['later'] = $request->payload->code;
+            $request->setPayload(['code' => '8']);
+            $out['again'] = $request->payload->code;
+            PHP);
+
+        $this->assertSame(['code' => '42', 'lines' => [['code' => 'false', 'n' => 1]]], $out['form']);
+        $this->assertSame('9', $out['later']);
+        $this->assertSame('8', $out['again']);
+    }
+
+    public function test_a_text_field_keeps_the_json_type_and_still_casts_the_objects_inside(): void
+    {
+        $out = self::withApp(['request' => ['text_fields' => ['detail'], 'legacy_null_as_empty_string' => true]], <<<'PHP'
+            $out['payload'] = Exhaust\Request\Request::create('POST', '/x', [], [
+                'detail' => ['qty' => '2', 'detail' => 7],
+                'other' => ['detail' => null],
+            ])->payloadAsArray();
+            PHP);
+
+        $this->assertSame(['detail' => ['qty' => 2, 'detail' => 7], 'other' => ['detail' => '']], $out['payload']);
+    }
+
+    public function test_a_lone_asterisk_turns_casting_off(): void
+    {
+        $out = self::withApp(['request' => ['text_fields' => ['*']]], <<<'PHP'
+            $out['payload'] = Exhaust\Request\Request::create('POST', '/x', [], ['a' => '1', 'b' => [['c' => 'TRUE']], 'd' => ['2']])->payloadAsArray();
+            PHP);
+
+        $this->assertSame(['a' => '1', 'b' => [['c' => 'TRUE']], 'd' => ['2']], $out['payload']);
+    }
+
     /** @return array<string, array{array<int, string>, string, bool}> */
     public static function ignoreCases(): array
     {

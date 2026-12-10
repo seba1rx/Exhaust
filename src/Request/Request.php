@@ -133,6 +133,12 @@ class Request implements RequestBlueprint
     private readonly bool $legacyNullAsEmptyString;
 
     /**
+     * request.text_fields: names (or "prefix*") whose strings are never cast
+     * @var list<string>
+     */
+    private array $textFields = [];
+
+    /**
      * Whether the 1.0 null cast was already reported for this request
      * @var bool
      */
@@ -156,6 +162,7 @@ class Request implements RequestBlueprint
         $this->headers = self::extractHeaders($this->server);
         $this->processUri();
         $this->setShouldBeIgnored();
+        $this->textFields = array_values(array_filter((array) self::appConfig('request.text_fields', []), 'is_string'));
         $this->legacyNullAsEmptyString = (bool) self::appConfig('request.legacy_null_as_empty_string', false);
         $this->setPayload();
         $this->setRemoteAddress();
@@ -361,7 +368,7 @@ class Request implements RequestBlueprint
         $requestBody = is_array($body) ? $body : $this->requestVars;
 
         foreach ($requestBody as $var => $value) {
-            $this->payload->{$var} = $this->castToDetectedType($value);
+            $this->payload->{$var} = $this->castToDetectedType($value, (string) $var);
         }
 
         ## vars from raw body
@@ -372,7 +379,7 @@ class Request implements RequestBlueprint
         // a top-level JSON list has no field names: it stays available through json() only
         if (is_array($raw_body_data) && !array_is_list($raw_body_data)) {
             foreach ($raw_body_data as $key => $value) {
-                $this->payload->$key = $this->castToDetectedType($value);
+                $this->payload->$key = $this->castToDetectedType($value, (string) $key);
             }
         }
     }
@@ -386,14 +393,24 @@ class Request implements RequestBlueprint
      * (SKUs, phone numbers, external ids) are kept as strings.
      * null stays null, unless request.legacy_null_as_empty_string brings back
      * the 1.0 cast to '' (at any depth).
+     * Strings of a field named in request.text_fields are kept as sent.
      *
      * @param mixed $value
+     * @param string $field name the value was sent under; list items keep the name of their list
      * @return mixed the cast scalar, the recursively cast array, or the original object
      */
-    private function castToDetectedType(mixed $value): mixed
+    private function castToDetectedType(mixed $value, string $field): mixed
     {
         if (is_array($value)) {
-            return array_map(fn (mixed $item): mixed => $this->castToDetectedType($item), $value);
+            $cast = [];
+            foreach ($value as $key => $item) {
+                $cast[$key] = $this->castToDetectedType($item, is_int($key) ? $field : $key);
+            }
+            return $cast;
+        }
+
+        if (is_string($value) && $this->isTextField($field)) {
+            return $value;
         }
 
         if ($value === null && $this->legacyNullAsEmptyString) {
@@ -402,6 +419,22 @@ class Request implements RequestBlueprint
         }
 
         return CastingTool::castToDetectedType($value);
+    }
+
+    /**
+     * Tells whether request.text_fields declares this field name, exactly or by a "prefix*" entry.
+     *
+     * @param string $field field name
+     * @return bool
+     */
+    private function isTextField(string $field): bool
+    {
+        foreach ($this->textFields as $declared) {
+            if (str_ends_with($declared, '*') ? str_starts_with($field, substr($declared, 0, -1)) : $field === $declared) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -438,7 +471,7 @@ class Request implements RequestBlueprint
      */
     public function setToPayload(string $var, mixed $value): void
     {
-        $this->payload->{$var} = $this->castToDetectedType($value);
+        $this->payload->{$var} = $this->castToDetectedType($value, $var);
     }
 
     /**

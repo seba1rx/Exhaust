@@ -81,6 +81,7 @@ $r->get('/reports', [Reports::class, 'index'])->readOnlySession();              
 - Route data: `id()` (the request id), `routeParam()`, `route`, `attributes`.
 - `Request::create($method, $uri, $headers, $body)` builds a request without superglobals.
 - **Payload casting:** `"42"` becomes int, `"1.5"` becomes float, `"TRUE"`/`"FALSE"` become bool. `"007"` and very large numbers stay strings. JSON `null` stays `null`; the opt-in flag `request.legacy_null_as_empty_string` turns it into `""`. Nested arrays are kept. A JSON body whose top level is a list (`[1,2]`) is not merged into the payload: read it with `json()`.
+- **Text fields:** `request.text_fields` (exact names or `prefix*`, default `[]`) keeps the strings of those fields as sent, at any depth; list items take the list's name. Declare codes, document numbers and names there, so nested values like `items[0].code = "1.10"` do not become `1.1`.
 - **Uncast values:** `input($key, $default)` returns a field exactly as sent; `rawString($key)` returns it only when it is a string. Read passwords, codes and amounts with them, never from the cast payload.
 - `clientIp()`: `X-Forwarded-For` is honored only behind `request.trusted_proxies` (see `Http\ClientIp`).
 

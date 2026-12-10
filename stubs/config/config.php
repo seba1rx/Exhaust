@@ -127,6 +127,12 @@ return [
             "assets"
         ],
         /**
+         * Fields that are text even when they look like a number or a boolean
+         * ("007", "1.10", "TRUE"): the payload keeps the string as sent, at any
+         * depth. Exact names or prefixes ending in "*", e.g. ["rut", "code*"].
+         */
+        "text_fields" => [],
+        /**
          * 1.0 compatibility: JSON nulls in the payload become '' (1.1+ keeps
          * null). Temporary, removed in 2.0; logs a deprecation in debug.
          */

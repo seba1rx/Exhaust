@@ -567,6 +567,15 @@ app()->request->hasUpload()
 
 Payload values are automatically cast to their detected type: `"42"` → `42`, `"1.5"` → `1.5`, `"TRUE"`/`"FALSE"` → booleans, `"007"` and huge numbers stay strings, nested arrays are walked. JSON `null` stays `null` and booleans stay booleans. `CastingTool::castToDetectedType($value)` applies the same rules to any value.
 
+Fields that are text even when they look like something else (codes, document numbers, names) can be declared, and their strings are kept exactly as sent at any depth:
+
+```php
+'request' => ['text_fields' => ['rut', 'code*']],   // exact names, or prefixes ending in "*"
+// {"items": [{"code": "1.10", "qty": "3"}]}  →  code "1.10", qty 3
+```
+
+The name is matched wherever it appears; the items of a list take the name of the list (`"code": ["007", "1.10"]`). A value the client sends as a JSON number stays a number. `['*']` turns the casting off. To read a single top-level field uncast, `rawString()` needs no configuration.
+
 Apps that relied on the 1.0 behaviour (`null` → `""`) can turn on `"request" => ["legacy_null_as_empty_string" => true]` while they migrate. It applies at any depth, logs a deprecation once per request in debug, and will be removed in 2.0:
 
 ```php

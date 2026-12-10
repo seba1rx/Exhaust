@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **`request.text_fields`**: fields whose strings the payload never casts, at any depth (exact names or prefixes ending in `*`). Until now a nested value such as `items[0].code = "1.10"` arrived as `1.1`; `rawString()` only reaches top-level fields. Empty by default: nothing changes unless you declare fields.
+
 ## 1.7.0 (2026-12-09)
 
 ### Security
