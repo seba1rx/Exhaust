@@ -123,6 +123,7 @@ final class Tenant
      * Registers a callback for every change of the current tenant: set(), clear() and
      * entering and leaving run(). Use it to keep the database session in step (PostgreSQL
      * row level security: set_config('app.tenant_id', ...)).
+     * resync() calls with $new === $previous: apply the value anyway.
      *
      * Every listener is called even when one throws. A throw while a tenant is being entered
      * stops the change (the work does not run); while leaving, the previous tenant stays
@@ -135,6 +136,23 @@ final class Tenant
     public static function onChange(callable $listener): void
     {
         self::$listeners[] = \Closure::fromCallable($listener);
+    }
+
+    /**
+     * Tells every onChange() listener the current tenant again. For code that lost what a listener
+     * had set outside PHP: PostgreSQL reverts set_config() on rollback, and a new database session
+     * starts without it. The queue worker does it after cleaning up a job.
+     *
+     * @return void the listeners were told
+     * @throws \Throwable what a listener threw; the next set(), clear() or run() tells them again
+     */
+    public static function resync(): void
+    {
+        $failure = self::tell(self::$id, self::$id);
+        self::$outOfStep = $failure !== null;
+        if ($failure !== null) {
+            throw $failure;
+        }
     }
 
     /**

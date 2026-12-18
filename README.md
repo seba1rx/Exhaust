@@ -1113,6 +1113,7 @@ Queue::push(new ProcessUberOrder($id, $request->rawBody()));
 - Drivers: `DatabaseQueue` (default; MySQL 8+/MariaDB 10.6+, `FOR UPDATE SKIP LOCKED`) and `MemoryQueue`. Plug Redis/SQS by implementing `QueueBlueprint` and calling `Queue::use()`.
 - Tables: `php bin/engeen queue:table` writes a migration for `jobs`, `failed_jobs`, `idempotency_keys` and `audit_events`.
 - Worker: `php bin/engeen queue:work --queue=webhooks,default`. SIGTERM finishes the current job first. A job over its timeout kills the worker (needs `pcntl`) and is retried later.
+- A job that leaves a database transaction open fails: the worker rolls it back. `--fresh-connection` also opens a new database session for every job, so `SET` variables or a row level security setting never reach the next one (persistent PDO connections are not reset).
 - Failed jobs: `queue:failed`, `queue:retry <id|all>`, `queue:forget <id>`, `queue:flush`.
 - The current tenant is stored with the job and restored by the worker. Its log lines carry that tenant, and what a job adds to `LogContext` is dropped when it ends.
 - `Idempotency::once('key', fn () => …)` and the `Idempotent` middleware use `Idempotency::store()` (cache by default, `DatabaseIdempotencyStore` for several hosts).

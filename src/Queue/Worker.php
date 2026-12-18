@@ -16,6 +16,8 @@ use Psr\Log\NullLogger;
  *
  * - A failing job is released with the job's backoff() until it runs out of
  *   $tries; then it goes to the failed jobs (DLQ) and Job::failed() is called.
+ * - A transaction a job leaves open is rolled back and the attempt fails. With
+ *   WorkerOptions::$freshConnection every job also starts on a new database session.
  * - SIGTERM / SIGINT / SIGQUIT: the current job finishes, then the worker exits
  *   (safe for docker stop / supervisord). Needs the pcntl extension.
  * - Job::$timeout: the attempt is killed with SIGALRM and the process exits
@@ -32,6 +34,9 @@ class Worker
      * @var bool
      */
     private bool $shouldQuit = false;
+
+    /** @var bool close the database connections after each job (set by run()) */
+    private bool $freshConnection = false;
 
     /**
      * @param QueueBlueprint $driver
@@ -52,6 +57,7 @@ class Worker
     public function run(WorkerOptions $options): int
     {
         $this->listenForSignals();
+        $this->freshConnection = $options->freshConnection;
         $started = time();
         $processed = 0;
 
@@ -147,9 +153,19 @@ class Worker
         }
 
         $start = microtime(true);
+        $database = new DatabaseState();
+        $e = null;
         try {
             $this->withTimeout($job->timeout, $context, fn () => Tenant::run($job->tenantId, fn () => $job->handle()));
-        } catch (\Throwable $e) {
+        } catch (\Throwable $thrown) {
+            $e = $thrown;
+        }
+        // before the queue writes anything: inside the job's transaction it would never be committed
+        if ($this->cleanDatabase($database) && $e === null) {
+            $e = new \RuntimeException('The job returned with an open database transaction; it was rolled back');
+        }
+
+        if ($e !== null) {
             if ($record->attempts >= $tries) {
                 $this->failRecord($record, $job, $e, $context);
                 return;
@@ -189,12 +205,41 @@ class Worker
         $this->logger->error('Job moved to failed jobs', $context + ['error' => SafeMessage::message($e)]);
 
         if ($job !== null) {
+            $database = new DatabaseState();
             try {
                 Tenant::run($job->tenantId, fn () => $job->failed($e));
             } catch (\Throwable $hookError) {
                 $this->logger->error('Job failed() hook threw', $context + ['error' => SafeMessage::message($hookError)]);
             }
+            if ($this->cleanDatabase($database)) {
+                $this->logger->error('Job failed() hook left a database transaction open; rolled back', $context);
+            }
         }
+    }
+
+    /**
+     * Undoes what a job or its hook left in the database connections.
+     *
+     * @param DatabaseState $database taken before running it
+     * @return bool true when a transaction had to be rolled back
+     */
+    private function cleanDatabase(DatabaseState $database): bool
+    {
+        $leaked = $database->rollBack();
+        if ($this->freshConnection) {
+            $database->reconnect();
+        }
+        if ($leaked || $this->freshConnection) {
+            // a rollback also reverts what a listener wrote in the session (set_config in PostgreSQL),
+            // and a new session has nothing of it: it could keep, or lack, the tenant of this job
+            try {
+                Tenant::resync();
+            } catch (\Throwable $e) {
+                $database->reconnect();
+                $this->logger->error('A tenant listener threw while restoring the database session', ['error' => SafeMessage::message($e)]);
+            }
+        }
+        return $leaked;
     }
 
     /**

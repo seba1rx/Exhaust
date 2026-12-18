@@ -17,7 +17,7 @@ use Symfony\Component\Console\Output\OutputInterface;
  */
 final class QueueWorkCommand extends Command
 {
-    public string $signature = 'queue:work [--queue=] [--sleep=] [--max-jobs=] [--max-time=] [--memory=] [--reserve-for=] [--stop-when-empty]';
+    public string $signature = 'queue:work [--queue=] [--sleep=] [--max-jobs=] [--max-time=] [--memory=] [--reserve-for=] [--stop-when-empty] [--fresh-connection]';
     public string $description = 'Processes queued jobs until stopped (SIGTERM finishes the current job first)';
     public array $help = [
         '--queue' => 'Comma-separated queues in priority order',
@@ -27,6 +27,7 @@ final class QueueWorkCommand extends Command
         '--memory' => 'Stop when memory reaches this many MB',
         '--reserve-for' => 'Seconds a job stays reserved; keep above the longest job timeout',
         '--stop-when-empty' => 'Exit as soon as the queues are empty',
+        '--fresh-connection' => 'New database session for every job (row level security, SET variables)',
     ];
     public array $defaults = ['queue' => Queue::DEFAULT_QUEUE, 'sleep' => '1', 'max-jobs' => '0', 'max-time' => '0', 'memory' => '128', 'reserve-for' => '90'];
 
@@ -44,6 +45,7 @@ final class QueueWorkCommand extends Command
             memoryMb: (int) $this->option('memory'),
             stopWhenEmpty: (bool) $this->option('stop-when-empty'),
             reserveFor: (int) $this->option('reserve-for'),
+            freshConnection: (bool) $this->option('fresh-connection'),
         );
 
         $logger = new ConsoleLogger($this->output, [

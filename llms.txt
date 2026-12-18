@@ -163,7 +163,7 @@ On readonly routes the lock is released **before the route middlewares and the c
 - **Queues:**
   - Jobs extend `Queue\Job` (`$tries`, `$timeout`, `$queue`, `backoff()`, `uniqueKey()`, `failed()`) and are pushed with `Queue::push()`.
   - Drivers: `DatabaseQueue` (`FOR UPDATE SKIP LOCKED`) and `MemoryQueue`. In tests, `Queue::fake()` and `Queue::pushed()`.
-  - `Worker` handles SIGTERM, per-job timeouts and the failed-jobs table.
+  - `Worker` handles SIGTERM, per-job timeouts and the failed-jobs table. A transaction a job leaves open is rolled back and the attempt fails; `queue:work --fresh-connection` gives each job a new database session.
   - `Idempotency::once()` and the cache or database stores deduplicate work.
 - **Console** (`bin/engeen`, `Console\Kernel::fromConfig('config/console.php')`):
   - `queue:work|failed|retry|forget|flush|table`
@@ -191,7 +191,7 @@ On readonly routes the lock is released **before the route middlewares and the c
 
 **Opt-in.** Nothing to configure or turn off in a single-company app: a model is only isolated when it uses one of the traits below, and without a tenant, queued jobs, log lines and idempotency keys carry none.
 
-`Tenancy\Tenant::set()`/`id()`/`require()`/`run($id, fn)`; the `ResolveTenant` middleware sets it from the session. Never take the tenant from the payload or the URL. Jobs capture it when pushed and the worker restores it. `Tenant::onChange(fn ($new, $previous))` is told every change.
+`Tenancy\Tenant::set()`/`id()`/`require()`/`run($id, fn)`; the `ResolveTenant` middleware sets it from the session. Never take the tenant from the payload or the URL. Jobs capture it when pushed and the worker restores it. `Tenant::onChange(fn ($new, $previous))` is told every change; `Tenant::resync()` tells it the current tenant again (after a rollback that reverted what it set in the database).
 
 **Tenant from the logged-in user:** `Tenant::resolveUsing(fn (): ?int => Auth::companyId())` in `bootstrap.php`, asked whenever `set()`/`run()` did not decide. Queries it needs on tenant models go inside `withoutIsolation()`; `run(null)` still means none; `onChange` is not told about resolved tenants.
 

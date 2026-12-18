@@ -17,6 +17,8 @@ final class WorkerOptions
      * @param int $memoryMb stop when memory usage reaches this many MB
      * @param bool $stopWhenEmpty stop as soon as every queue is empty
      * @param int $reserveFor seconds a reservation lasts; keep it above the longest job timeout
+     * @param bool $freshConnection renew the database connections after each job, so session settings do not
+     *                              reach the next one (persistent PDO connections are not reset)
      */
     public function __construct(
         public readonly array $queues = [Queue::DEFAULT_QUEUE],
@@ -26,6 +28,7 @@ final class WorkerOptions
         public readonly int $memoryMb = 128,
         public readonly bool $stopWhenEmpty = false,
         public readonly int $reserveFor = 90,
+        public readonly bool $freshConnection = false,
     ) {
     }
 }

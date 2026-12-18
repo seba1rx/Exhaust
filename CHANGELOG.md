@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Queue worker: a transaction a job left open swallowed what came after it.** The retry, the failed job and the writes of the following jobs ran inside it and were never committed. The worker now rolls it back (opened with the query builder or with plain SQL) before writing anything and before `failed()`.
+
+### Added
+
+- **`Tenant::resync()`**: tells the `onChange()` listeners the current tenant again. The worker calls it after rolling back a job's transaction or renewing the session, because PostgreSQL reverts `set_config()` on rollback.
+- **`queue:work --fresh-connection`** (`WorkerOptions(freshConnection: true)`): the database connections are renewed after each job, so session settings (`SET`, `set_config`, temporary tables, advisory locks) do not reach the next one. Off by default.
+
+### Changed — check when upgrading
+
+- A job that returns with a transaction still open now fails (and is retried): its writes are rolled back instead of being reported as processed.
+
 ## 1.8.0 (2026-12-10)
 
 ### Security
