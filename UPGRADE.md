@@ -2,7 +2,7 @@
 
 Checklists for apps that consume `seba1rx/exhaust`. Details of each change are in [CHANGELOG.md](CHANGELOG.md).
 
-## 1.8.0 → next
+## 1.8.0 → 1.9.0
 
 - [ ] Queue jobs that call `beginTransaction()` must commit or roll back before returning: the worker now rolls an open transaction back and fails the attempt. `DB::transaction()` needs no change.
 - [ ] If jobs change database session settings (row level security), consider `queue:work --fresh-connection`. It does not reset persistent PDO connections.
