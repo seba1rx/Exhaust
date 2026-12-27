@@ -135,7 +135,10 @@ var Engeen = globalThis.Engeen ?? {
 
             if (d) Engeen.console.debug(`sending ${method}`, Engeen.redact(arg.payload));
 
-            if (typeof arg.showLoading !== 'undefined') {
+            // Whether THIS call opened the loading dialog, so only it may close it afterwards (see
+            // executeCommands' closeOwnLoadingDialog parameter).
+            const ownsLoadingDialog = typeof arg.showLoading !== 'undefined';
+            if (ownsLoadingDialog) {
                 const title = (arg.showLoading === '' || arg.showLoading === null || arg.showLoading === true)
                     ? 'Processing request'
                     : arg.showLoading;
@@ -179,11 +182,11 @@ var Engeen = globalThis.Engeen ?? {
 
                 // 4xx/5xx answers of the framework carry commands (log + dialog): run them
                 if (Engeen.hasCommands(data)) {
-                    await Engeen.executeCommands(data);
+                    await Engeen.executeCommands(data, null, ownsLoadingDialog);
                 } else if (!res.ok || data === null) {
                     Engeen.request.onError(res.status, data);
                 } else {
-                    await Engeen.executeCommands(data);
+                    await Engeen.executeCommands(data, null, ownsLoadingDialog);
                 }
             }
 
@@ -325,9 +328,14 @@ var Engeen = globalThis.Engeen ?? {
      *
      * @param {Object} response
      * @param {string[]|null} [allowed] names of the commands that may run; null for all
+     * @param {boolean} [closeOwnLoadingDialog] close the loading dialog when this response carries none
+     *     of its own. Pass true only from the request that itself opened that loading dialog
+     *     (`Engeen.request.send` does, when called with `showLoading`): the dialog driver shows a single
+     *     dialog at a time, so closing it unconditionally here would also dismiss a dialog that a
+     *     concurrent, unrelated request opened and is still showing.
      * @returns {Promise<void>} resolves when every command ran
      */
-    executeCommands: async (response, allowed = null) => {
+    executeCommands: async (response, allowed = null, closeOwnLoadingDialog = false) => {
         if (Array.isArray(allowed)) {
             const dropped = Engeen.commandNames.filter((key) => typeof response[key] !== 'undefined' && !allowed.includes(key));
             if (dropped.length > 0) Engeen.console.warning(`Commands not allowed here were ignored: ${dropped.join(', ')}`);
@@ -459,7 +467,7 @@ var Engeen = globalThis.Engeen ?? {
 
         if (commands === 0) Engeen.console.warning('No response commands were processed');
 
-        Engeen.terminateDialog(response);
+        if (closeOwnLoadingDialog) Engeen.terminateDialog(response);
     },
 
     /**

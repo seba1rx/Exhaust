@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.9.1 (2026-12-27)
+
+### Fixed
+
+- **`engeen.js`: a request without `showLoading` could close a dialog opened by a different, concurrent request.** `executeCommands()` always closed the dialog driver's current popup when its own response carried none — including the real dialog a *different*, still-pending request had just shown, since the driver shows one popup at a time and both requests shared that state. In practice: navigating to an unmatched route shows the "page not found" dialog, but an unrelated background request finishing around the same time (a polling `GET` with no `showLoading`) closed it within milliseconds, before it could be read. `executeCommands()` now closes the dialog only when told to by the request that itself opened it.
+
+### Changed — check when upgrading
+
+- `Engeen.executeCommands(response, allowed)` gained a third parameter, `closeOwnLoadingDialog` (default `false`). `Engeen.request.send()` already passes it correctly. Code that calls `executeCommands()` directly (not through `Engeen.request.send`/`.get`/`.post`/etc.) and relies on it closing a loading dialog it opened itself must now pass `true` explicitly.
+
 ## 1.9.0 (2026-12-17)
 
 ### Fixed

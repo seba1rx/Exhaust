@@ -2,6 +2,11 @@
 
 Checklists for apps that consume `seba1rx/exhaust`. Details of each change are in [CHANGELOG.md](CHANGELOG.md).
 
+## 1.9.0 → 1.9.1
+
+- [ ] `composer update seba1rx/exhaust` and publish the new `resources/js/engeen.js` in the app (the fix is in the client).
+- [ ] Code that calls `Engeen.executeCommands(response)` directly (not through `Engeen.request.send`/`.get`/`.post`/etc. — e.g. to handle a push channel message or a plain `fetch()` response) and expects it to close a loading dialog it opened itself: pass `true` as the third argument, `Engeen.executeCommands(response, allowed, true)`.
+
 ## 1.8.0 → 1.9.0
 
 - [ ] Queue jobs that call `beginTransaction()` must commit or roll back before returning: the worker now rolls an open transaction back and fails the attempt. `DB::transaction()` needs no change.
