@@ -29,6 +29,7 @@ use Exhaust\Response\Response;
 use Exhaust\Support\Paths;
 use Exhaust\Logging\LogContext;
 use Exhaust\Logging\Log;
+use Exhaust\Queue\DatabaseState;
 use Exhaust\Contracts\ReleasableSessionBlueprint;
 
 final class App extends Singleton implements \JsonSerializable
@@ -93,6 +94,12 @@ final class App extends Singleton implements \JsonSerializable
      * @var array<int, \Closure(Response, Request): (Response|null)>
      */
     private array $responseHooks = [];
+
+    /**
+     * Hooks registered with onTerminate()
+     * @var array<int, \Closure(Response, Request): mixed>
+     */
+    private array $terminateHooks = [];
 
     /**
      * What json_encode(app()) prints: only the app id. $conf holds the database and mail
@@ -514,8 +521,90 @@ final class App extends Singleton implements \JsonSerializable
     public function run(): void
     {
         ErrorResponder::warnIfHandlerIsBypassed();
-        $this->handle()->send(withBody: !$this->isHeadRequest());
+        $response = $this->handle();
+        $response->send(withBody: !$this->isHeadRequest());
         $this->warnAboutDiscardedSessionWrites();
+        $this->terminate($response);
+    }
+
+    /**
+     * Registers a hook that runs after the response was sent to the client.
+     *
+     *   app()->onTerminate(fn () => $publisher->flush());   // publish without delaying the answer
+     *
+     * Work that must not delay the user goes here: publishing to a websocket server, warming a
+     * cache, sending a mail already committed to the database. A transaction the request left
+     * open (a controller that threw between beginTransaction() and commit()) is rolled back first
+     * and logged, so a hook never sees uncommitted data.
+     *
+     * When at least one hook is registered, run() finishes the request before calling them: the
+     * session is closed (a plain write to $_SESSION is not saved; to write it, use
+     * app()->sessionManager->write()) and, under PHP-FPM or LiteSpeed, the connection is closed,
+     * so the client already has its answer. Under php -S and mod_php the client waits until the
+     * hooks end. Hooks run in registration order, once; one that throws is reported and the next
+     * one still runs. A hook may register another one: it runs after the current ones.
+     *
+     * @param callable(Response, Request): mixed $hook receives the response that was sent
+     * @return void the hook runs after the response of the current request
+     */
+    public function onTerminate(callable $hook): void
+    {
+        $this->terminateHooks[] = \Closure::fromCallable($hook);
+    }
+
+    /**
+     * Finishes the request and runs the onTerminate() hooks (called by run()).
+     *
+     * Call it yourself only when you send the response of handle() without run(). With hooks it
+     * rolls back every open transaction, also one you opened around the call (a test that wraps
+     * the request in a transaction): call it outside of it.
+     *
+     * @param Response $response the response that was sent
+     * @return void the hooks ran and were cleared; nothing happens without hooks
+     */
+    public function terminate(Response $response): void
+    {
+        if ($this->terminateHooks === []) {
+            return;
+        }
+        $this->finishRequest();
+        while ($this->terminateHooks !== []) {
+            // before every hook: neither the request nor an earlier hook may leave one open
+            if ((new DatabaseState(remember: false))->rollBack()) {
+                Log::warning('A transaction left open was rolled back before a terminate hook', [
+                    'request_id' => $this->request->id(),
+                    'path' => (string) $this->request->uri->path,
+                ]);
+            }
+            $hook = array_shift($this->terminateHooks);
+            try {
+                $hook($response, $this->request);
+            } catch (\Throwable $e) {
+                ErrorResponder::report($e, $this->request, $this->errorOptions());
+            }
+        }
+    }
+
+    /**
+     * Closes the session and, when the SAPI allows it, the connection to the client.
+     *
+     * The session goes first: a hook that runs for seconds must not hold the session lock and
+     * block the next request of the same user.
+     *
+     * @return void the client has its answer (PHP-FPM, LiteSpeed) and the session lock is free
+     */
+    private function finishRequest(): void
+    {
+        if ($this->sessionManager instanceof ReleasableSessionBlueprint) {
+            $this->sessionManager->release();
+        } elseif (session_status() === PHP_SESSION_ACTIVE) {
+            session_write_close();
+        }
+        if (function_exists('fastcgi_finish_request')) {
+            \fastcgi_finish_request();
+        } elseif (function_exists('litespeed_finish_request')) {
+            \litespeed_finish_request();
+        }
     }
 
     /**

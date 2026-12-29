@@ -12,7 +12,7 @@ use Illuminate\Database\Connection;
  * undo what the job left in them. A worker keeps its connections for hours: a transaction one job
  * did not close would swallow the writes of the worker and of every following job.
  *
- * @internal used by Worker
+ * @internal used by Worker and by App before the onTerminate() hooks
  */
 final class DatabaseState
 {
@@ -21,9 +21,14 @@ final class DatabaseState
 
     /**
      * Remembers the transactions already open, which belong to whoever called the worker.
+     *
+     * @param bool $remember false to remember nothing: rollBack() then undoes every open transaction
      */
-    public function __construct()
+    public function __construct(bool $remember = true)
     {
+        if (!$remember) {
+            return;
+        }
         foreach (self::connections() as $name => $connection) {
             $this->before[$name] = ['level' => $connection->transactionLevel(), 'raw' => self::inRawTransaction($connection)];
         }
