@@ -501,12 +501,19 @@ push channel (websocket, server-sent events):
 Engeen.executeCommands(message, ['html', 'toast', 'log']);   // script, echo, assignValue, includeScript… are ignored
 ```
 
+`executeCommands()` leaves the open dialog alone unless its third argument is `true` (1.9.1): a push notice does not
+close the dialog the user is working in. Only the request that opened a loading dialog passes `true`.
+
 **The list filters command names only; it does not make their content safe.** `html` assigns `innerHTML` and the
 dialog drivers render `toast` and `dialog` texts as HTML, so `<img src=x onerror="…">` inside them runs code. Allow
 them only for messages your own server builds, and escape every user value there (`htmlspecialchars()`). If you
 cannot trust the sender, allow only `['log']`.
 
 `Engeen.commandNames` has every command name.
+
+With [`seba1rx/tabmanager`](https://github.com/seba1rx/tabmanager) on the page (its client loaded before
+`engeen.js` runs a request), every request to the same origin carries `X-TabManager-TabId`, so per-tab session data stays per tab
+(`Engeen.tabHeaders()`). Without it the server only has tabmanager's cookie, which all the tabs of the browser share.
 
 ### Errors and `Engeen.request.onError`
 
@@ -1078,10 +1085,18 @@ ErrorResponder::withoutDefaultReporter();                              // only w
 ErrorResponder::convertPhpErrors();                                    // warnings/notices become ErrorException (respects @); deprecations logged once
 ErrorResponder::report($e);                                            // report an error you caught yourself (jobs, commands)
 app()->onResponse(fn (Response $response, Request $request) => null); // sees every response, also errors; may return a replacement
+app()->onTerminate(fn (Response $response, Request $request) => $publisher->flush()); // after the response was sent
 ErrorResponder::use(ResponseFormat::Html, new MyErrorPages());     // implements ErrorRendererBlueprint
 ErrorResponder::respond($e, $request);                             // build the same answer yourself
 ErrorResponder::reset();                                           // tests
 ```
+
+`onTerminate()` hooks run after `run()` sent the response, once, in order; one that throws is reported and the rest
+still run. With at least one hook, `run()` first closes the session (to write it in a hook use `app()->sessionManager->write()`) and, under
+PHP-FPM or LiteSpeed, the connection, so the client already has its answer; under `php -S` and mod_php the client waits.
+A transaction the request left open is rolled back first (and logged), so a hook never sees uncommitted data:
+publish to a websocket server or send a queued mail there. A hook may register another one; it runs after the others. Call
+`app()->terminate($response)` yourself only if you send the response of `handle()` without `run()`.
 
 `App::enMantencion(?int $retryAfter)` and `enConstruccion()` answer 503 with `Retry-After` (default `maintenance.retry_after`): browsers get the curtain, other clients the 503 in their format. `maintenanceResponse()` / `constructionResponse()` build it without sending.
 

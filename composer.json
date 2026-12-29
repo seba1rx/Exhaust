@@ -46,5 +46,9 @@
     },
     "require-dev": {
         "phpunit/phpunit": "^12.1"
+    },
+    "suggest": {
+        "seba1rx/exhaust-websocket": "Realtime push, RPC and tab presence over Centrifugo; flush its publisher in app()->onTerminate()",
+        "seba1rx/tabmanager": "Per-tab session data; engeen.js sends its tab id on every request"
     }
 }

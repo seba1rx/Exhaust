@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased (1.10.0)
+
+### Added
+
+- **`app()->onTerminate(callable)`**: hooks that run after `run()` sent the response, once and in order (a failing hook is reported and the rest still run). With at least one hook, `run()` first closes the session and, under PHP-FPM or LiteSpeed, the connection, so the client already has its answer. Meant for work that must not delay the user and must follow the commit, such as flushing the publication queue of `seba1rx/exhaust-websocket`. `app()->terminate($response)` runs them after `handle()` without `run()`. A transaction the request left open is rolled back (and logged) before the hooks, and a hook may register another one.
+- `Engeen.tabHeaders()`.
+
+### Changed — check when upgrading
+
+- **`engeen.js` sends `X-TabManager-TabId`** on every same-origin request when `seba1rx/tabmanager`'s client is on the page and has a valid tab id. Before, SPA requests carried no tab id and tabmanager fell back to its cookie, which all the tabs of a browser share, so per-tab session data could mix between tabs. Apps without tabmanager see no change. A proxy or firewall that filters request headers must let it through. Requests to another origin never carry it.
+- Apps that register `onTerminate()` hooks: after `run()`, the session is closed and (PHP-FPM) the client is gone. Code in `public/index.php` after `app()->run()` can no longer write to `$_SESSION` or print to the client in those apps. Without hooks nothing changes.
+
 ## 1.9.1 (2026-12-27)
 
 ### Fixed

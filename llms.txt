@@ -37,6 +37,7 @@ Controllers receive the path params in declaration order, then the payload array
 - `app()->handle(): Response` runs the request and returns the response without sending it (useful in tests).
 - `maintenanceResponse()` / `constructionResponse()` return a 503 with `Retry-After`. Browsers get `maintainance.html` / `construction.html` from `CURTAINS` or `resources/html_curtains/`, run as PHP (never through the template engine) with `$status`, `$message`, `$retryAfter`, `$request`, `$conf`.
 - `app()->onResponse(fn (Response $r, Request $q) => ...)` sees every response before it is sent, error answers included; returning a `Response` replaces it.
+- `app()->onTerminate(fn (Response $r, Request $q) => ...)` runs after `run()` sent the response (once, in order; a failing hook is reported). With hooks, `run()` first closes the session (write it with `sessionManager->write()`), rolls back any transaction the request left open (logged), and, under PHP-FPM/LiteSpeed, closes the connection. Use it for work that must not delay the user and must follow the commit, such as `Publisher::flush()` of `seba1rx/exhaust-websocket`. `app()->terminate($response)` runs them by hand after `handle()`.
 
 **`config('a.b', $default)`**: dot notation over `app()->conf`. **`env('KEY')`**: comes from illuminate/support and works because `vlucas/phpdotenv` is a dependency. Do not define your own `env()`.
 
@@ -68,6 +69,7 @@ $r->get('/reports', [Reports::class, 'index'])->readOnlySession();              
 - `Commands::toResponse(422)` sends the commands with another status.
 - `Commands::header($name, $value)` adds a response header (line breaks are refused).
 - `Commands::reset()` clears the queued commands and headers.
+- In the browser, `Engeen.executeCommands(response, allowed, closeOwnLoadingDialog = false)` runs a command object. `allowed` (a list of names) drops the rest; it filters names, not content (`html`, `toast`, `dialog` render HTML). By default it does not close the open dialog, so push notices are safe; only the request that opened a loading dialog passes `true`. With `seba1rx/tabmanager` on the page, every same-origin `Engeen.request` carries `X-TabManager-TabId` (`Engeen.tabHeaders()`), so per-tab session data does not fall back to tabmanager's shared cookie.
 
 **Response:**
 - Builders: `Response::json($data, $status, $headers, $flags)`, `text()`, `html()`, `noContent()`, `redirect()`, `error($status, $msg, $details, $requestId)`.
@@ -218,6 +220,13 @@ On readonly routes the lock is released **before the route middlewares and the c
 **Database-level guarantee** (`TenantSchema`, in migrations): `parentKey($table)` adds the unique `(id, empresa_id)` on the parent; `foreignKey($table, 'branch_id', 'branches')` adds the composite FK `(branch_id, empresa_id) → branches (id, empresa_id)`, so MySQL refuses a child of another tenant's parent. Run `crossTenantRows($db, 'orders', 'branch_id', 'branches')` first (it must be 0). `ON DELETE SET NULL` is refused (the tenant column is NOT NULL).
 
 Not covered: reads through `toBase()`/`getQuery()`, raw SQL and `DB::table()` (use `Tenant::table()`). Cache, idempotency, rate limit and log keys with company data must carry the tenant. `bin/engeen tenancy:audit` lists models whose table has the column but no trait.
+
+---
+
+## Realtime and tabs (optional packages)
+
+- **`seba1rx/exhaust-websocket`** (Centrifugo; PHP stays per request): push to a tenant, user or tab, RPC both ways, one device per credential. Its `src/Exhaust/` plugs into this package: `Websocket::use(Services::create(...))`, `Routes::register()`, `Websocket::health()` (an informational `/ready` check), `Websocket::schedule()`. Publish through its `Publisher` (a transactional outbox) and flush it in `app()->onTerminate()`: after the response and after every commit. The app must keep working when the websocket server is down. Follow its `llms.txt`.
+- **`seba1rx/tabmanager`**: per-tab session data, injected into the session with `setTabHandler()` (sessionadmin `autoCleanupTabs`). `engeen.js` sends its tab id on every request. Its liveness comes from a JS heartbeat that stops while a tab is hidden; tabmanager 1.3 with exhaust-websocket 1.1 (planned) take the real presence of each tab from the websocket server, so hidden or suspended tabs keep their data.
 
 ---
 

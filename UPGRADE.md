@@ -2,6 +2,12 @@
 
 Checklists for apps that consume `seba1rx/exhaust`. Details of each change are in [CHANGELOG.md](CHANGELOG.md).
 
+## 1.9.1 → 1.10.0
+
+- [ ] `composer update seba1rx/exhaust` and copy the new `resources/js/engeen.js` to `public/`.
+- [ ] With `seba1rx/tabmanager`: load its client before the first `Engeen.request`. SPA requests now carry `X-TabManager-TabId`; check that per-tab data that was "shared" by accident is not something the app relied on, and that a proxy or WAF does not drop the header.
+- [ ] Websocket or other after-response work: register it with `app()->onTerminate()`. Once a hook exists, nothing after `app()->run()` in `public/index.php` may write to `$_SESSION` or print.
+
 ## 1.9.0 → 1.9.1
 
 - [ ] `composer update seba1rx/exhaust` and publish the new `resources/js/engeen.js` in the app (the fix is in the client).

@@ -240,3 +240,62 @@ test('an empty list runs nothing', async () => {
     await execute(ctx, { assignValue: { v: 1 } }, []);
     assert.equal(ctx.v, undefined);
 });
+
+// --- a push notice must not close the dialog the user works in (1.9.1) ---
+
+test('executeCommands closes the open dialog only when told to', async () => {
+    const box = { innerHTML: '' };
+    const ctx = page({ closed: 0, document: { getElementById: () => box } });
+    vm.runInContext(js('engeen.js'), ctx);
+    vm.runInContext('Engeen.setDialogDriver({ dialog() {}, toast() {}, close() { closed++; }, loading() {} })', ctx);
+
+    ctx.response = { html: { box: 'a' } };
+    await vm.runInContext('Engeen.executeCommands(response, ["html"])', ctx);
+    assert.equal(ctx.closed, 0);
+
+    await vm.runInContext('Engeen.executeCommands(response, ["html"], true)', ctx);
+    assert.equal(ctx.closed, 1);
+});
+
+// --- the tab id of seba1rx/tabmanager goes with every request ---
+
+/** A page with a fetch stub that records the headers of each request. */
+function fetchPage(extra = {}) {
+    const ctx = page({ sent: [], URLSearchParams, ...extra });
+    vm.runInContext(`
+        globalThis.fetch = async (url, init) => {
+            sent.push(init.headers);
+            return { ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({}), text: async () => '{}' };
+        };
+    `, ctx);
+    vm.runInContext(js('engeen.js'), ctx);
+    vm.runInContext('Engeen.console.warning = () => {}', ctx);
+    return ctx;
+}
+
+test('requests carry X-TabManager-TabId when TabManagerClient is on the page', async () => {
+    const ctx = fetchPage();
+    // tabmanager declares `const TabManagerClient` in its own classic script
+    vm.runInContext("const TabManagerClient = { tab: { id: '6f1c2a9e-4b7d-4c1e-9a3f-1b2c3d4e5f60' } };", ctx);
+    await vm.runInContext("Engeen.request.post({ url: '/x' })", ctx);
+    await vm.runInContext("Engeen.request.get({ url: '/x' })", ctx);
+    assert.equal(ctx.sent.length, 2);
+    for (const headers of ctx.sent) assert.equal(headers['X-TabManager-TabId'], '6f1c2a9e-4b7d-4c1e-9a3f-1b2c3d4e5f60');
+});
+
+test('requests carry no tab header without tabmanager or with an id that is not valid', async () => {
+    const ctx = fetchPage();
+    await vm.runInContext("Engeen.request.post({ url: '/x' })", ctx);
+    vm.runInContext("globalThis.TabManagerClient = { tab: { id: 'bad id\\r\\nX: y' } };", ctx);
+    await vm.runInContext("Engeen.request.post({ url: '/x' })", ctx);
+    for (const headers of ctx.sent) assert.equal('X-TabManager-TabId' in headers, false);
+});
+
+test('the tab header is not sent to another origin', async () => {
+    const ctx = fetchPage({ URL, location: { href: 'https://app.example/page', origin: 'https://app.example' } });
+    vm.runInContext("globalThis.TabManagerClient = { tab: { id: '6f1c2a9e-4b7d-4c1e-9a3f-1b2c3d4e5f60' } };", ctx);
+    await vm.runInContext("Engeen.request.post({ url: '/same' })", ctx);
+    await vm.runInContext("Engeen.request.post({ url: 'https://other.example/x' })", ctx);
+    assert.equal(ctx.sent[0]['X-TabManager-TabId'], '6f1c2a9e-4b7d-4c1e-9a3f-1b2c3d4e5f60');
+    assert.equal('X-TabManager-TabId' in ctx.sent[1], false);
+});
