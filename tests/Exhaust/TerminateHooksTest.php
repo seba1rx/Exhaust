@@ -58,6 +58,37 @@ final class TerminateHooksTest extends TestCase
         ], $result);
     }
 
+    public function test_a_releasable_session_manager_is_released_after_the_response_and_before_the_hooks(): void
+    {
+        $result = Subprocess::run(self::APP . <<<'PHP'
+            final class ReleasableFake implements Exhaust\Contracts\ReleasableSessionBlueprint
+            {
+                /** @var list<string> */
+                public static array $log = [];
+                private bool $released = false;
+                public function release(): void { self::$log[] = 'release, headers sent: ' . json_encode(headers_sent()); $this->released = true; }
+                public function reopen(): void { $this->released = false; }
+                public function write(callable $callback): mixed { return $callback(); }
+                public function isReleased(): bool { return $this->released; }
+                public function modifiedWhileReleased(): bool { return false; }
+            }
+            $app->sessionManager = new ReleasableFake();
+            $app->onTerminate(function () use ($app): void {
+                ReleasableFake::$log[] = 'hook, released: ' . json_encode($app->sessionManager->isReleased());
+            });
+            $app->run();
+            echo "\n" . json_encode(ReleasableFake::$log);
+            PHP);
+
+        // the manager releases the session (not session_write_close()), after the response was sent
+        $this->assertSame('hook, released: true', end($result));
+        $this->assertContains('release, headers sent: true', $result);
+        $this->assertLessThan(
+            array_search('hook, released: true', $result, true),
+            array_search('release, headers sent: true', $result, true),
+        );
+    }
+
     public function test_a_hook_may_register_another_one(): void
     {
         $result = Subprocess::run(self::APP . <<<'PHP'
